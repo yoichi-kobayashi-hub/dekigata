@@ -84,7 +84,8 @@ function mergeSteps(steps,items){
   return out;
 }
 // ═══ 区画モード（v2.2）：テンプレ項目の書き方 ═══
-// 「区分｜工種｜工程｛数字の欄 単位｝｛名前=固定の文字｝」。区分・工種は省略できる。
+// 「区分｜工種｜工程｛数字の欄 単位｝｛名前=固定の文字｝｛@共通の欄の名前｝」。区分・工種は省略できる。
+// v2.2.1：｛@名前｝＝区画ごとに1回入れる欄（#共通 で決める）を黒板に自動で入れる。｛@時刻｝だけは撮った時刻
 // #で始まる行は設定：「#区画」＝区画ごとに撮るモード（#箇所 でも可）、「#PDF 名前=区分,区分」＝PDFの出し分け
 const KK_BRACE=/[｛{]([^｝}]*)[｝}]/g;
 const KK_UNITS=["N·m","MPa","㎥","㎡","m3","m2","cm","mm","㎝","㎜","kg","％","%","℃"];
@@ -92,7 +93,7 @@ function parseItem(raw){
   const s=String(raw==null?"":raw).trim();const spec=[];
   const add=(f)=>{if(f.k&&!spec.some(x=>x.k===f.k))spec.push(f);};
   const base=s.replace(KK_BRACE,(m,inner)=>{const t=String(inner).replace(/＝/g,"=").replace(/：/g,":").trim();if(!t)return"";
-    if(/^[@＠]/.test(t)){if(t.slice(1).trim()==="時刻")add({k:"時刻",t:"clock"});return"";}
+    if(/^[@＠]/.test(t)){const rn=t.slice(1).trim();if(rn==="時刻")add({k:"時刻",t:"clock"});else if(rn)add({k:rn,t:"ref"});return"";}
     const eq=t.indexOf("=");
     if(eq>=0){add({k:t.slice(0,eq).trim()||"条件",t:"fix",v:t.slice(eq+1).trim()});return"";}
     const ci=t.indexOf(":");
@@ -115,15 +116,28 @@ function kkLine(raw){
   if(pm){const r=pm[1].replace(/＝/g,"=");const eq=r.indexOf("=");
     if(eq>0){const name=r.slice(0,eq).trim();const cats=r.slice(eq+1).split(/[,、，]/).map(x=>x.trim()).filter(Boolean);if(name&&cats.length)return{type:"pdf",name,cats};}
     return{type:"unknown"};}
+  // v2.2.1：「#共通 区分｛名前:選択肢/選択肢*｝｛名前 単位｝」＝区画ごとに1回入れる欄（* を付けた選択肢が最初の値）
+  const cm=body.match(/^共通[\s　]*(.*)$/);
+  if(cm){const pi=parseItem(cm[1]);const fields=[];
+    (pi.spec||[]).forEach(f=>{
+      if(f.t==="choice"){let def="";const o=[];(f.o||[]).forEach(x=>{const m=String(x).match(/^(.*?)[*＊]$/);const v=(m?m[1]:String(x)).trim();if(!v||o.includes(v))return;o.push(v);if(m&&!def)def=v;});if(o.length)fields.push({k:f.k,t:"choice",o,def});}
+      else if(f.t==="num")fields.push({k:f.k,t:"num",u:f.u||""});});
+    return fields.length?{type:"common",cat:pi.name||"",fields}:{type:"unknown"};}
+  // v2.2.1：「#見開き 着手前=竣工後」＝PDFで、左ページに着手前・右ページに竣工後を並べる（同じ名前の項目が同じ段）
+  const sm=body.match(/^見開き[\s　]*(.*)$/);
+  if(sm){const r=sm[1].replace(/＝/g,"=");const eq=r.indexOf("=");const a=eq>0?r.slice(0,eq).trim():"",b=eq>0?r.slice(eq+1).trim():"";
+    return(a&&b&&a!==b&&!b.includes("="))?{type:"pair",a,b}:{type:"unknown"};}
   const mm=body.match(/^(区画|箇所)/);
   if(mm)return{type:"mode",label:mm[1]};
   return{type:"unknown"};
 }
 function kkConfig(items){
-  const out={on:false,label:"区画",pdf:[]};
+  const out={on:false,label:"区画",pdf:[],pairs:[],common:[]};
   (items||[]).forEach(it=>{const k=kkLine(it);if(!k)return;
     if(k.type==="mode"){if(!out.on){out.on=true;out.label=k.label;}}
-    else if(k.type==="pdf"){if(!out.pdf.some(p=>p.name===k.name))out.pdf.push({name:k.name,cats:k.cats});}});
+    else if(k.type==="pdf"){if(!out.pdf.some(p=>p.name===k.name))out.pdf.push({name:k.name,cats:k.cats});}
+    else if(k.type==="pair"){if(!out.pairs.some(p=>p.a===k.a&&p.b===k.b))out.pairs.push({a:k.a,b:k.b});}
+    else if(k.type==="common"){const fs=k.fields.filter(f=>!out.common.some(g=>g.fields.some(x=>x.k===f.k)));if(fs.length){const g0=out.common.find(g=>g.cat===k.cat);if(g0)g0.fields.push(...fs);else out.common.push({cat:k.cat,fields:fs});}}});
   return out;
 }
 // 外した区分（header.kkOff）。「なし」＝全部撮る。文字で持つ（空にしない＝復元の時に古い設定で上書きされない）
@@ -136,13 +150,13 @@ function stepShort(st){if(!st)return"";return st.kk?`${st.title||st.name}${st.ca
 function kkKindLabel(st){const c=(st&&st.cat)||"",k=(st&&st.kind)||"";if(!k)return c;if(!c)return k;if(k.includes(c)||c.includes(k))return k.length>=c.length?k:c;return`${c}・${k}`;}
 function kkNextName(points,label){const lb=label||"区画";const used=new Set((points||[]).map(p=>String((p&&p.name)||"")));for(let i=0;i<26;i++){const n=`${lb}${String.fromCharCode(65+i)}`;if(!used.has(n))return n;}return`${lb}${(points||[]).length+1}`;}
 // 黒板・PDF記入欄の中身（区画モード）。date・time＝その写真の日付と時刻（呼ぶ側で決める）
-function kkBoardLines(st,pt,header,label,date,time){
+function kkBoardLines(st,pt,header,label,date,time,com){
   const L=[];const h=header||{};const p=pt||{};const spec=stepSpec(st)||[];
   if(h.projectName)L.push(["工事名",h.projectName]);
   L.push([label||"区画",p.name||""]);
   L.push(["工種",kkKindLabel(st)||h.workKind||""]);
   L.push(["工程",st.title||st.name]);
-  fieldPairs(spec,(k)=>(p.measured||{})[`${st.id}_f_${k}`],()=>"").forEach(([k,v])=>L.push([k,v]));
+  fieldPairs(spec,(k)=>(p.measured||{})[`${st.id}_f_${k}`],(k)=>(typeof com==="function"?com(k):"")).forEach(([k,v])=>L.push([k,v]));
   L.push(["日付",date||""]);
   if(time&&spec.some(f=>f.t==="clock"))L.push(["時刻",time]);
   L.push(["会社","(有)信濃住宅設備"]);
@@ -158,6 +172,15 @@ function kkPhotoDate(ph,st,pt){
 // その項目を撮った日（区画モードのカードに出す。2日に分けて撮った時は「12/7・12/8」）
 function kkShotDays(photos,st,pt){const out=[];(photos||[]).forEach(ph=>{const d=kkPhotoDate(ph,st,pt);const m=String(d).match(/^\d{4}-(\d{2})-(\d{2})$/);const t=m?`${Number(m[1])}/${Number(m[2])}`:d;if(t&&!out.includes(t))out.push(t);});return out.join("・");}
 // 数字の欄のうち、まだ空のもの（区画モードの一言用）
+// 区画ごとに1回入れる欄（#共通）の今の値を返す関数を作る（v2.2.1）。入れていなければ最初の値（* を付けた選択肢）。数字は単位つき。
+// 値は pt.measured["k:名前"] に持つ（同期・照合・変更の記録は実測値と同じ扱い）。黒板・PDFの記入欄・画面で同じものを使う
+function kkCommonGet(cfg,pt){const m=(pt&&pt.measured)||{};const idx={};((cfg&&cfg.common)||[]).forEach(g=>g.fields.forEach(f=>{if(!idx[f.k])idx[f.k]=f;}));
+  return(name)=>{const f=idx[name];if(!f)return"";const raw=m["k:"+name];const v=(raw===undefined||raw===null)?"":String(raw).trim();
+    if(f.t==="choice")return v||f.def||"";return v?`${v}${f.u||""}`:"";};}
+// その項目が使う共通の欄のうち、まだ空のもの
+function kkEmptyRefs(st,cfg,pt){const g=kkCommonGet(cfg,pt);return(stepSpec(st)||[]).filter(f=>f.t==="ref"&&!g(f.k)).map(f=>f.k);}
+// 見開きの相手（#見開き a=b）：b区分（竣工後）の項目 → a区分（着手前）の同じ名前の項目
+function kkPartners(steps,cfg){const out=new Map();((cfg&&cfg.pairs)||[]).forEach(pr=>{(steps||[]).filter(s=>(s.cat||"")===pr.b).forEach(sb=>{if(out.has(sb.id))return;const sa=(steps||[]).find(s=>(s.cat||"")===pr.a&&(s.title||s.name)===(sb.title||sb.name));if(sa)out.set(sb.id,sa);});});return out;}
 function kkEmptyNums(st,measured){return(stepSpec(st)||[]).filter(f=>f.t==="num").filter(f=>{const v=(measured||{})[`${st.id}_f_${f.k}`];return v===undefined||v===null||String(v).trim()==="";}).map(f=>f.k);}
 function htmlEsc(t){return String(t==null?"":t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
 // 組み込みテンプレ（データベースに入れなくても使える）。項目は茅野市の資料から：
@@ -165,20 +188,27 @@ function htmlEsc(t){return String(t==null?"":t).replace(/&/g,"&amp;").replace(/<
 //  水道＝水道工事標準仕様書（R8.4改定）8.2 (3) 給水管工事施工中の写真・(6) 水圧試験ごとに撮影
 //  本復旧＝建設課の占用工事完了届の注意書き（復旧の過程・乳剤散布を隅々まで）
 //  取付管の埋設シート＝下水道課の指示（2026-10-15）。水圧試験の条件（1.0MPa・10分保持）は洋一の情報（仕様書9.1の本文は未確認）
+//  v2.2.1（洋一 11/26）：現場俯瞰写真は着手前・竣工後を3枚ずつ（PDFは見開き）。既存管の管種（VU・PRP＝リブ管・CP＝陶管。市の手引きの書き方）・管径・取出し口径、
+//   水道の本管・口径・分岐口径は、区画ごとに1回入れて黒板に自動で入れる。手引きに俯瞰写真の枚数・並べ方の決まりは無い（洋一の希望）
 //  水圧試験の黒板の時刻＝仕様書 8.2 (6) イ「日時、水圧試験条件…も黒板に明記」（市発注工事向けの決まり）に合わせた
 const BUILTIN_TPLS=[{id:"builtin-toridashi-chino",name:"上下水道取出し（茅野市）",sort_order:50,builtin:true,items:[
   "#区画",
   "#PDF 下水の完了届=着手前,舗装,下水,竣工後",
   "#PDF 給水の完了届=着手前,舗装,水道,竣工後",
   "#PDF 本復旧（建設課）=着手前,舗装,本復旧",
-  "着手前｜現場俯瞰写真",
+  "#見開き 着手前=竣工後",
+  "#共通 下水｛既存管:VU/PRP/CP｝｛既存管径 mm｝｛取出し口径:φ150*/φ200/φ250｝",
+  "#共通 水道｛本管:DIP/VP/PE｝｛本管口径 mm｝｛分岐口径:φ13/φ20*/φ25/φ30/φ40/φ50｝",
+  "着手前｜現場俯瞰写真①",
+  "着手前｜現場俯瞰写真②",
+  "着手前｜現場俯瞰写真③",
   "舗装｜舗装工｜舗装切断状況",
   "舗装｜舗装工｜検測状況（舗装厚・切断幅）｛舗装厚 cm｝｛切断幅 cm｝",
   "下水｜土留工｜土留工設置状況",
-  "下水｜本管穿孔｜既存管検測状況（本管の深さ・管径）｛土被り cm｝｛管径 mm｝",
-  "下水｜本管穿孔｜穿孔状況",
-  "下水｜本管穿孔｜穿孔片",
-  "下水｜取付管埋設工｜支管取付状況",
+  "下水｜本管穿孔｜既存管検測状況（本管の深さ・管径）｛土被り cm｝｛@既存管｝｛@既存管径｝",
+  "下水｜本管穿孔｜穿孔状況｛@既存管｝｛@既存管径｝｛@取出し口径｝",
+  "下水｜本管穿孔｜穿孔片｛@既存管｝｛@既存管径｝｛@取出し口径｝",
+  "下水｜取付管埋設工｜支管取付状況｛@既存管｝｛@既存管径｝｛@取出し口径｝",
   "下水｜取付管埋設工｜基礎砂敷均し状況",
   "下水｜取付管埋設工｜配管状況",
   "下水｜取付管埋設工｜検測状況（深さ・勾配）｛土被り cm｝｛勾配 %｝",
@@ -190,11 +220,11 @@ const BUILTIN_TPLS=[{id:"builtin-toridashi-chino",name:"上下水道取出し（
   "下水｜公共桝設置工｜保護蓋設置状況",
   "水道｜使用材料｜使用材料",
   "水道｜給水管工事｜掘削状況",
-  "水道｜サドル分岐設置｜分水サドル取付状況",
+  "水道｜サドル分岐設置｜分水サドル取付状況｛@本管｝｛@本管口径｝｛@分岐口径｝",
   "水道｜サドル分岐設置｜サドル水圧試験｛試験=1.0MPa・10分保持｝｛低下 MPa｝｛@時刻｝",
-  "水道｜サドル分岐設置｜穿孔状況",
-  "水道｜サドル分岐設置｜コア挿入状況",
-  "水道｜サドル分岐設置｜分岐完了",
+  "水道｜サドル分岐設置｜穿孔状況｛@本管｝｛@本管口径｝｛@分岐口径｝",
+  "水道｜サドル分岐設置｜コア挿入状況｛@本管｝｛@本管口径｝｛@分岐口径｝",
+  "水道｜サドル分岐設置｜分岐完了｛@本管｝｛@本管口径｝｛@分岐口径｝",
   "水道｜管布設｜配管状況",
   "水道｜管布設｜管下検測・土被りの検測（道路）｛土被り cm｝",
   "水道｜管布設｜埋設深度の検測（敷地内）｛土被り cm｝",
@@ -209,18 +239,45 @@ const BUILTIN_TPLS=[{id:"builtin-toridashi-chino",name:"上下水道取出し（
   "舗装｜舗装工｜乳剤散布状況（隅々まで）",
   "舗装｜舗装工｜仮復旧舗装状況",
   "舗装｜舗装工｜検測状況（仮復旧の舗装厚）｛舗装厚 cm｝",
-  "竣工後｜現場俯瞰写真",
+  "竣工後｜現場俯瞰写真①",
+  "竣工後｜現場俯瞰写真②",
+  "竣工後｜現場俯瞰写真③",
   "本復旧｜本復旧｜舗装切断状況",
   "本復旧｜本復旧｜乳剤散布状況（隅々まで）",
   "本復旧｜本復旧｜舗装・転圧状況",
   "本復旧｜本復旧｜検測状況（舗装厚）・完成｛舗装厚 cm｝",
-]}];
+],
+  // v2.2.0 のリスト（43項目）で撮った工事を、このリストに入れ替える時の付け替え。renamed＝[前の項目の名前, 今の項目の名前]、moved＝[項目の名前, その項目にあった数字の欄, 区画の条件の名前]
+  renamed:[["着手前｜現場俯瞰写真","着手前｜現場俯瞰写真①"],["竣工後｜現場俯瞰写真","竣工後｜現場俯瞰写真①"]],
+  moved:[["下水｜本管穿孔｜既存管検測状況（本管の深さ・管径）","管径","既存管径"]],
+  upgradeNote:"区画ごとの条件（既存管・口径など）が黒板に自動で入り、現場俯瞰写真が①②③（着手前と竣工後の見開き）になります。",
+}];
+// テンプレのリストに入れ替える時、名前を変えた項目の写真・日付・数字を今の項目へ移し、区画の条件に移した数字を写す（v2.2.1）。
+// 消すものは無い（移すだけ）。前の名前の項目が今のリストにもある時・移す先がリストに無い時は触らない。条件に値が入っている時は上書きしない
+function kkMigrate(points,tpl){
+  const rn=(tpl&&tpl.renamed)||[],mv=(tpl&&tpl.moved)||[];if(!rn.length&&!mv.length)return points;
+  const items=(tpl&&Array.isArray(tpl.items))?tpl.items:[];const ids=new Set(mergeSteps([],items).map(x=>String(x.id)));
+  const declared=new Set();kkConfig(items).common.forEach(g=>g.fields.forEach(f=>declared.add(f.k)));
+  const empty=(v)=>v===undefined||v===null||String(v).trim()==="";
+  let any=false;
+  const out=(points||[]).map(pt=>{if(!pt)return pt;const ph={...(pt.photos||{})},ms={...(pt.measured||{})},ds={...(pt.dates||{})};let ch=false;
+    rn.forEach(([a,b])=>{const oa="p:"+a,nb="p:"+b;if(ids.has(oa)||!ids.has(nb))return;
+      if(Array.isArray(ph[oa])&&ph[oa].length){const cur=Array.isArray(ph[nb])?ph[nb]:[];const have=new Set(cur.map(x=>x&&x.id).filter(Boolean));let all=[...ph[oa].filter(x=>x&&!(x.id&&have.has(x.id))),...cur];
+        const tk=(x)=>(x&&x.date&&x.time)?`${x.date} ${x.time}`:"";   // 撮った順（見開きは最後の1枚を使う）。日付・時刻の無い写真が混じる時は並べ替えない
+        if(cur.length&&all.length>1&&all.every(x=>tk(x)))all=all.map((x,i)=>[x,i]).sort((p,q)=>tk(p[0])<tk(q[0])?-1:tk(p[0])>tk(q[0])?1:p[1]-q[1]).map(p=>p[0]);
+        ph[nb]=all;delete ph[oa];ch=true;}
+      if(ds[oa]!==undefined){if(empty(ds[nb]))ds[nb]=ds[oa];delete ds[oa];ch=true;}
+      Object.keys(ms).forEach(k=>{if(!k.startsWith(oa+"_f_"))return;const nk=nb+k.slice(oa.length);if(empty(ms[nk]))ms[nk]=ms[k];delete ms[k];ch=true;});});
+    mv.forEach(([item,field,com])=>{if(!declared.has(com))return;const v=ms[`p:${item}_f_${field}`];if(empty(v)||!empty(ms["k:"+com]))return;ms["k:"+com]=v;ch=true;});
+    if(!ch)return pt;any=true;return{...pt,photos:ph,measured:ms,dates:ds};});
+  return any?out:points;
+}
 function getDefaults(steps){const d={};steps.forEach(s=>{if(s.tKey&&s.tDef)d[s.tKey]=s.tDef;});if(steps.some(s=>s.inputs?.includes("ta")))d.ta=40;return d;}
 function getOD(p,d){return(p==="DCIP"?OD_DCIP:p==="HPPE"?OD_HPPE:{})[d]||0;}
 function getDias(p){return p==="DCIP"?DIAS_DCIP:p==="HPPE"?DIAS_HPPE:[];}
 function calcH0(p,D,d){const od=getOD(p,d);return p==="HPPE"?D+od+100:D+od;}
 const FM={H:{label:"深さ",minus:30,plus:30},B:{label:"幅",minus:50,plus:null},Ba:{label:"舗装幅",minus:25,plus:null},D:{label:"埋設深",minus:30,plus:30},D2:{label:"埋設深②",minus:30,plus:30},ta:{label:"舗装厚",minus:7,plus:null},t0:{label:"基礎砂",minus:30,plus:30},t1:{label:"保護砂",minus:30,plus:30},t2:{label:"発生土",minus:30,plus:30},t3:{label:"発生土",minus:30,plus:30},t4:{label:"発生土",minus:30,plus:30},t5:{label:"路盤",minus:30,plus:30},t6:{label:"路盤",minus:30,plus:30},t7:{label:"路盤",minus:30,plus:30},A:{label:"弁芯距離",minus:null,plus:25},Hs:{label:"シート",minus:30,plus:30},Dm:{label:"マーカー",minus:30,plus:30}};
-const APP_VERSION="2.2.0";
+const APP_VERSION="2.2.1";
 const PL={DCIP:"DCIP(GX)",HPPE:"HPPE",SHIKIRI:"仕切弁筐"};
 // キーワード判定（URLの ?ky=shinano でも解除。一度解除した端末は記憶）
 function kwOk(v){const t=String(v||"").trim();return t.toLowerCase()==="shinano"||t==="信濃";}
@@ -266,7 +323,7 @@ function breakLines(ctx,text,maxW,maxLines){
   return wrapCanvas(ctx,t,maxW,maxLines);
 }
 function sumField(f,get){const vs=(f.of||[]).map(k=>get(k));if(!vs.length||!vs.every(v=>v!==undefined&&v!==null&&String(v).trim()!==""&&!isNaN(Number(v))))return null;return Math.round(vs.reduce((a,v)=>a+Number(v),0)*10)/10;}
-function fieldPairs(spec,get,autoVal){return (spec||[]).map(f=>{if(f.t==="fix")return f.v?[f.k,f.v]:null;if(f.t==="auto")return[f.k,autoVal(f.k)];if(f.t==="sum"){const sm=sumField(f,get);return sm===null?null:[f.k,`${sm}${f.u||""}`];}const v=get(f.k);return(v!==undefined&&v!==null&&String(v).trim()!=="")?[f.k,`${v}${f.u||""}`]:null;}).filter(Boolean);}
+function fieldPairs(spec,get,autoVal){return (spec||[]).map(f=>{if(f.t==="fix")return f.v?[f.k,f.v]:null;if(f.t==="ref"){const rv=autoVal?autoVal(f.k):"";return rv?[f.k,rv]:null;}if(f.t==="auto")return[f.k,autoVal(f.k)];if(f.t==="sum"){const sm=sumField(f,get);return sm===null?null:[f.k,`${sm}${f.u||""}`];}const v=get(f.k);return(v!==undefined&&v!==null&&String(v).trim()!=="")?[f.k,`${v}${f.u||""}`]:null;}).filter(Boolean);}
 // 測点の実測D①（主管）。埋戻し以降の設計H起点に使う（未入力ならnull→設計D起点）
 function measuredD(steps,measured){const ps=steps.find(s=>s.inputs.includes("D"));if(!ps||!measured)return null;const v=measured[`${ps.id}_D`];if(v===undefined||v===""||isNaN(Number(v)))return null;return Number(v);}
 // t自動計算: 前工程H（最初は実測D）− 今工程H
@@ -480,6 +537,18 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
 .step-mz svg{width:100%;height:100%;display:block;flex:1}
 .step-info{font-size:12px;display:flex;flex-direction:column;overflow:hidden}
 .step-card.st{grid-template-columns:1.6fr 1fr;grid-template-rows:1fr}
+.step-card.st.mr{grid-template-columns:1fr 1.6fr}
+.step-card.st.mr .step-photo{grid-column:2}
+.step-card.st.mr .bb{grid-column:1;grid-row:1}
+.kk-cover{align-items:center}
+.kk-ct{font-size:34px;font-weight:bold;letter-spacing:12px;margin-top:58mm}
+.kk-cs{font-size:16px;margin-top:6mm}
+.kk-ctb{width:150mm;margin-top:30mm}
+.kk-ctb td{font-size:14px;padding:9px 12px}
+.kk-ctb td.lbl{width:36mm;font-size:13px}
+.kk-cc{margin-top:auto;margin-bottom:14mm;font-size:15px}
+.kk-blank{align-items:center;justify-content:flex-end}
+.kk-blank-note{font-size:10px;color:#bbb;margin-bottom:4mm}
 .bb{border:1px solid #333;padding:4px 6px;font-size:12px;display:flex;flex-direction:column;gap:0;overflow:hidden;background:#fff}
 .bb .bt{font-weight:bold;font-size:13px;border-bottom:1px solid #333;padding-bottom:2px;margin-bottom:3px}
 .bb .br{display:grid;grid-template-columns:52px 1fr;border-bottom:0.4px solid #ccc;padding:2px 0;font-size:12px;line-height:1.3}
@@ -489,7 +558,7 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
 .step-title{font-weight:bold;font-size:12px;margin-bottom:2mm;padding-bottom:1mm;border-bottom:1px solid #ddd}
 .ftr{font-size:10px;color:#666;display:flex;justify-content:space-between;margin-top:2mm;padding-top:2mm;border-top:0.5px solid #ccc;flex-shrink:0}`;
 
-  let html=`<html><head><meta charset="utf-8"><title>${kk?htmlEsc(`工事写真_${header.projectName||""}${kk.title?`_${kk.title}`:""}`):`出来形_${header.projectName||""}`}</title><style>${css}</style></head><body>`;
+  let html=`<html><head><meta charset="utf-8"><title>${kk?htmlEsc(`工事写真_${header.projectName||""}${(kk.only!==undefined&&kk.only!==null&&points[kk.only])?`_${points[kk.only].name}`:""}${kk.title?`_${kk.title}`:""}`):`出来形_${header.projectName||""}`}</title><style>${css}</style></head><body>`;
 
   const coverPages=mode==="status"?0:Math.ceil(points.length/2);
   for(let p=0;p<coverPages;p++){
@@ -723,22 +792,60 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
   };
   const perPage=3;
   if(kk){
-    // 区画モード（v2.2）：撮った写真を1枚ずつ、黒板の内容を記入欄へ。区分で絞る（下水の完了届用など）
+    // 区画モード：撮った写真を1枚ずつ、黒板の内容を記入欄へ。区分で絞る（下水の完了届用など）
+    // v2.2.1：「#見開き 着手前=竣工後」がある時は、区画ごとに 表紙 → 左ページ＝着手前・右ページ＝竣工後（同じ名前の項目を同じ段に）→ ほかの写真。
+    //   両面で刷ると向かい合うように、表紙は必ず奇数ページに置く（前の区画が奇数ページで終わった時は白紙を1枚はさむ）。
+    //   見開きに入るのは各項目の最後に撮った1枚。それ以外の写真は、ほかの写真と同じ並びで後ろに入る（PDFから落とさない）。
+    //   見開きの無いリスト（v2.2.0 で作った工事など）は、今までと同じ出方
     const catOk=(st)=>!kk.cats||kk.cats.includes(st.cat||"");
-    points.forEach(pt=>{
+    const act=sheetSteps.filter(catOk);
+    const tt=(s)=>s.title||s.name;
+    const prs=(kk.pairs||[]).filter(pr=>act.some(s=>(s.cat||"")===pr.a)&&act.some(s=>(s.cat||"")===pr.b));
+    const sub=htmlEsc(kk.title||header.workKind||"");
+    const ftr=`<div class="ftr"><span>有限会社信濃住宅設備</span></div>`;
+    const cardHtml=(st,pt,p,head,mirror)=>{
+      const pho=`<div class="step-photo">${p?`<img src="${htmlEsc(p.data)}" alt=""/>`:`<span>写真未撮影（${htmlEsc(pt.name)} ${htmlEsc(tt(st))}）</span>`}</div>`;
+      let bb=`<div class="bb"><div class="bt">${head}</div>`;
+      kkBoardLines(st,pt,header,kk.label,p?kkPhotoDate(p,st,pt):"",p?(p.time||""):"",kk.com?kk.com(pt):null).forEach(([k,v])=>{bb+=`<div class="br"><span class="k">${htmlEsc(k)}</span><span class="v">${htmlEsc(v)}</span></div>`;});
+      bb+=`</div>`;
+      return`<div class="step-card st${mirror?" mr":""}">${mirror?bb+pho:pho+bb}</div>`;};
+    let pageNo=0;
+    const pts=(kk.only===undefined||kk.only===null)?points:points.filter((_,i)=>i===kk.only);
+    pts.forEach(pt=>{
+      const phs=(st)=>((pt.photos||{})[st.id])||[];
+      const rows=[];const paired=new Set();const inSpread=new Map();
+      prs.forEach(pr=>{act.filter(s=>(s.cat||"")===pr.a).forEach(sa=>{if(paired.has(sa.id))return;
+        const sb=act.find(s=>(s.cat||"")===pr.b&&tt(s)===tt(sa)&&!paired.has(s.id));if(!sb)return;
+        paired.add(sa.id);paired.add(sb.id);
+        const la=phs(sa),lb=phs(sb);const pa=la.length?la[la.length-1]:null,pb=lb.length?lb[lb.length-1]:null;
+        if(!pa&&!pb&&kk.onlyShot)return;
+        if(pa)inSpread.set(sa.id,pa);if(pb)inSpread.set(sb.id,pb);
+        rows.push({pr,sa,sb,pa,pb});});});
       const cards=[];
-      sheetSteps.filter(catOk).forEach(st=>{const ph=((pt.photos||{})[st.id])||[];if(ph.length)ph.forEach(p=>cards.push({st,p}));else if(!kk.onlyShot)cards.push({st,p:null});});
-      if(!cards.length)return;
+      act.forEach(st=>{const ph=phs(st);
+        if(paired.has(st.id)){const keep=inSpread.get(st.id);ph.forEach(p=>{if(p!==keep)cards.push({st,p});});return;}
+        if(ph.length)ph.forEach(p=>cards.push({st,p}));else if(!kk.onlyShot)cards.push({st,p:null});});
+      if(!rows.length&&!cards.length)return;
+      if(rows.length){
+        if(pageNo%2===1){html+=`<div class="step-page kk-blank"><div class="kk-blank-note">（白紙：次の見開きを左右にそろえるためのページ）</div></div>`;pageNo++;}
+        const ds=[];const addD=(st,p)=>{if(p){const d=kkPhotoDate(p,st,pt);if(d)ds.push(d);}};
+        rows.forEach(r=>{addD(r.sa,r.pa);addD(r.sb,r.pb);});cards.forEach(c=>addD(c.st,c.p));ds.sort();
+        const period=ds.length?(ds[0]===ds[ds.length-1]?ds[0]:`${ds[0]} 〜 ${ds[ds.length-1]}`):"";
+        html+=`<div class="step-page kk-cover"><div class="kk-ct">工 事 写 真</div>${kk.title&&kk.title!=="全部"?`<div class="kk-cs">（${htmlEsc(kk.title)}）</div>`:""}`;
+        html+=`<table class="kk-ctb"><tr><td class="lbl">工 事 名</td><td>${htmlEsc(header.projectName||"")}</td></tr><tr><td class="lbl">工事箇所</td><td>${htmlEsc(header.location||"")}</td></tr><tr><td class="lbl">${htmlEsc(kk.label||"区画")}</td><td>${htmlEsc(pt.name||"")}</td></tr><tr><td class="lbl">撮 影 日</td><td>${htmlEsc(period)}</td></tr></table>`;
+        html+=`<div class="kk-cc">有限会社信濃住宅設備</div></div>`;pageNo++;
+        for(let r0=0;r0<rows.length;r0+=perPage){const part=rows.slice(r0,r0+perPage);
+          html+=`<div class="step-page"><div class="step-hdr"><span>${htmlEsc(pt.name)} — ${htmlEsc(part[0].pr.a)}</span><span style="font-size:10px;color:#888">${sub}</span></div>`;
+          part.forEach(r=>{html+=cardHtml(r.sa,pt,r.pa,`${htmlEsc(r.sa.cat||"")}　${htmlEsc(tt(r.sa))}`,false);});
+          html+=`${ftr}</div>`;pageNo++;
+          html+=`<div class="step-page"><div class="step-hdr"><span>${htmlEsc(pt.name)} — ${htmlEsc(part[0].pr.b)}</span><span style="font-size:10px;color:#888">${sub}</span></div>`;
+          part.forEach(r=>{html+=cardHtml(r.sb,pt,r.pb,`${htmlEsc(r.sb.cat||"")}　${htmlEsc(tt(r.sb))}`,true);});
+          html+=`${ftr}</div>`;pageNo++;}
+      }
       for(let c0=0;c0<cards.length;c0+=perPage){
-        html+=`<div class="step-page"><div class="step-hdr"><span>${htmlEsc(pt.name)} — 工事写真</span><span style="font-size:10px;color:#888">${htmlEsc(kk.title||header.workKind||"")}</span></div>`;
-        for(let i=0;i<perPage&&c0+i<cards.length;i++){
-          const {st,p}=cards[c0+i];
-          const photoContent=p?`<img src="${htmlEsc(p.data)}" alt=""/>`:`<span>写真未撮影（${htmlEsc(pt.name)} ${htmlEsc(st.title||st.name)}）</span>`;
-          html+=`<div class="step-card st"><div class="step-photo">${photoContent}</div><div class="bb"><div class="bt">${c0+i+1}/${cards.length}　${htmlEsc(st.title||st.name)}</div>`;
-          kkBoardLines(st,pt,header,kk.label,p?kkPhotoDate(p,st,pt):"",p?(p.time||""):"").forEach(([k,v])=>{html+=`<div class="br"><span class="k">${htmlEsc(k)}</span><span class="v">${htmlEsc(v)}</span></div>`;});
-          html+=`</div></div>`;
-        }
-        html+=`<div class="ftr"><span>有限会社信濃住宅設備</span></div></div>`;
+        html+=`<div class="step-page"><div class="step-hdr"><span>${htmlEsc(pt.name)} — 工事写真</span><span style="font-size:10px;color:#888">${sub}</span></div>`;
+        for(let i=0;i<perPage&&c0+i<cards.length;i++){const {st,p}=cards[c0+i];html+=cardHtml(st,pt,p,`${c0+i+1}/${cards.length}　${htmlEsc(tt(st))}`,false);}
+        html+=`${ftr}</div>`;pageNo++;
       }
     });
   }else
@@ -1322,7 +1429,7 @@ export default function App(){
   const[newVer,setNewVer]=useState(false);
   const[fontScale,setFontScale]=useState(()=>{try{const v=localStorage.getItem("dekigata_zoom");return v?Number(v):1.15;}catch(e){return 1.15;}});
   const setZoom=(z)=>{setFontScale(z);try{localStorage.setItem("dekigata_zoom",String(z));}catch(e){}};
-  const[checkDims,setCheckDims]=useState({});const[kkWithBlank,setKkWithBlank]=useState(false);
+  const[checkDims,setCheckDims]=useState({});const[kkWithBlank,setKkWithBlank]=useState(false);const[kkPdfPt,setKkPdfPt]=useState(null);
   const[photoTrash,setPhotoTrash]=useState([]);
   const[storageWarn,setStorageWarn]=useState(false);storageWarnSetter=setStorageWarn;
   const[restoreOpen,setRestoreOpen]=useState(false);
@@ -1486,7 +1593,7 @@ export default function App(){
       if(nb>0||countRawPending(n)>0){dirtyRef.current=true;setTimeout(()=>{if(syncSaveRef.current)syncSaveRef.current();},1500);}
       setInited(true);
       // 設定済みの工事は、いきなり入力画面から（工事情報→設計値を毎回通らない）
-      setScreen(landingFor(n));
+      setScreen(landingFor(n));setKkPdfPt(null);
       const pid=currentProjId;setTimeout(()=>{if(hydrateRef.current)hydrateRef.current(pid);},200);
       // 前回送り切れなかった変更の記録を倉庫へ
       setTimeout(()=>{if(uploadLogsRef.current&&currentProjIdRef.current===pid)uploadLogsRef.current(true,false);},4000);
@@ -1845,16 +1952,69 @@ export default function App(){
   const kkAll=isKukaku?(()=>{const seen=new Map();mergeSteps([],checkItems).forEach(x=>{const e=seen.get(x.id);if(!e)seen.set(x.id,{...x,kk:true});else if(x.spec){const cs=e.spec||[];e.spec=[...cs,...x.spec.filter(f=>!cs.some(y=>y.k===f.k))];}});return[...seen.values()];})():[];
   const kkCats=[];kkAll.forEach(s=>{const c=s.cat||"";if(c&&!kkCats.includes(c))kkCats.push(c);});
   const mergedSteps=isKukaku?kkAll.filter(s=>!kkOff.includes(s.cat||"")):(hasAnchors?mergeSteps(steps,checkItems):steps);
+  // v2.2.1：区画ごとに1回入れる欄（#共通。使っている項目がある欄だけ出す）と、見開きの相手（#見開き）
+  const kkRefNames=new Set();if(isKukaku)mergedSteps.forEach(s=>(s.spec||[]).forEach(f=>{if(f.t==="ref")kkRefNames.add(f.k);}));
+  const kkComGroups=isKukaku?kkCfg.common.filter(g=>!kkOff.includes(g.cat||"")).map(g=>({cat:g.cat,fields:g.fields.filter(f=>kkRefNames.has(f.k))})).filter(g=>g.fields.length>0):[];
+  const kkPartnerOf=isKukaku?kkPartners(mergedSteps,kkCfg):new Map();
+  const kkPairedIds=new Set();kkPartnerOf.forEach((sa,bid)=>{kkPairedIds.add(bid);kkPairedIds.add(sa.id);});
+  const setKkCom=(k,v)=>setCur(p=>({...p,measured:{...p.measured,["k:"+k]:v}}));
   // 区画の工事なのに撮影リストが区画用でなくなっている（古い版のアプリで開いて書き換わった時など）→ 1タップで戻せるようにする
   const kkBroken=isKukaku&&!kkCfg.on;
   const kkTplNow=kkBroken?([...(templates||[]).filter(t=>kkConfig(Array.isArray(t.items)?t.items:[]).on),...BUILTIN_TPLS].find(t=>t.name===header.workKind)||null):null;
   // 中身が区画用のまま（「#区画」の行だけ消えた）なら、その行だけ戻す＝外した項目・並べ替えを残す。別のリストに入れ替わっていたら、テンプレに戻す
   const kkKeep=kkBroken&&(checkItems||[]).some(x=>!kkLine(x)&&/[｜|]/.test(String(x)))&&!(checkItems||[]).some(x=>String(x).trim().startsWith("@"));
-  const kkRepair=()=>{if(kkKeep){const lb=kkTplNow?kkConfig(kkTplNow.items).label:"区画";setCheckItems(p=>[`#${lb}`,...(p||[])]);}else if(kkTplNow)setCheckItems([...new Set(kkTplNow.items)]);else return;setToast("撮影リストを戻しました");setTimeout(()=>setToast(""),2500);};
+  const kkRepair=()=>{if(kkKeep){const lb=kkTplNow?kkConfig(kkTplNow.items).label:"区画";setCheckItems(p=>[`#${lb}`,...(p||[])]);}else if(kkTplNow){setPoints(p=>kkMigrate(p,kkTplNow));setCheckItems([...new Set(kkTplNow.items)]);}else return;setToast("撮影リストを戻しました");setTimeout(()=>setToast(""),2500);};
   const kkFixBox=kkBroken?(<div style={{...S.c,background:"#FFEBEE",border:"2px solid #C62828"}}>
     <div style={{fontSize:14,fontWeight:700,color:"#B71C1C",marginBottom:4}}>⚠ 撮影リストが、{header.workKind||"区画ごと"}のリストではなくなっています</div>
     <div style={{fontSize:12,color:"#555",marginBottom:8,lineHeight:1.5}}>古い版のアプリでこの工事を開いて、リストが書き換わった可能性があります。写真・数字は消えていません。全部の端末で「🔄 最新版に更新」をしてから使ってください。</div>
     {kkKeep?<button style={S.pri} onClick={kkRepair}>「#区画」の行を戻す（項目はそのまま）</button>:kkTplNow?<button style={S.pri} onClick={kkRepair}>「{kkTplNow.name}」のリストに戻す</button>:<div style={{fontSize:12,color:"#B71C1C",fontWeight:700}}>工事情報の画面で、工種を選び直してください</div>}
+  </div>):null;
+  // v2.2.1：項目が使っている欄（｛@名前｝）が、リストの「#共通」に無い時（古い版の画面で設定の行を消された等）。テンプレにあれば1タップで戻せるようにする
+  const kkDeclared=new Set();kkCfg.common.forEach(g=>g.fields.forEach(f=>kkDeclared.add(f.k)));
+  const kkLostRefs=(isKukaku&&!kkBroken)?[...kkRefNames].filter(k=>!kkDeclared.has(k)):[];
+  const kkTplOf=kkLostRefs.length?([...(templates||[]).filter(t=>kkConfig(Array.isArray(t.items)?t.items:[]).on),...BUILTIN_TPLS].find(t=>t.name===header.workKind)||null):null;
+  // 戻す行：消えた欄を持つ「#共通」（テンプレにあるもの）。それがある時だけ、見開きの行（リストに1つも無ければ）も一緒に戻す
+  const kkLostLines=(()=>{if(!kkTplOf)return[];const tl=[...new Set(kkTplOf.items)].filter(x=>kkLine(x)&&!(checkItems||[]).includes(x));
+    const com=tl.filter(x=>{const k=kkLine(x);return k.type==="common"&&k.fields.some(f=>kkLostRefs.includes(f.k));});if(!com.length)return[];
+    return tl.filter(x=>com.includes(x)||(kkLine(x).type==="pair"&&kkCfg.pairs.length===0));})();
+  // テンプレで1つ前にある設定の行のすぐ後ろへ入れる（＝テンプレと同じ並びに戻る）。見つからなければ設定の行の最後
+  const kkAddLines=()=>{if(!kkLostLines.length||!kkTplOf)return;const tl=[...new Set(kkTplOf.items)];
+    setCheckItems(p=>{const q=[...(p||[])];
+      kkLostLines.forEach(x=>{if(q.includes(x))return;let at=-1;
+        for(let j=tl.indexOf(x)-1;j>=0&&at<0;j--){if(kkLine(tl[j])){const qi=q.indexOf(tl[j]);if(qi>=0)at=qi+1;}}
+        if(at<0){at=0;q.forEach((y,i)=>{if(kkLine(y))at=i+1;});}
+        q.splice(at,0,x);});
+      return q;});
+    setToast("設定の行を戻しました");setTimeout(()=>setToast(""),2500);};
+  const kkLostBox=kkLostRefs.length>0?(<div style={{...S.c,background:"#FFEBEE",border:"2px solid #C62828"}}>
+    <div style={{fontSize:14,fontWeight:700,color:"#B71C1C",marginBottom:4}}>⚠ 撮影リストに「#共通」の行がありません（{kkLostRefs.join("・")}）</div>
+    <div style={{fontSize:12,color:"#555",marginBottom:8,lineHeight:1.5}}>項目が黒板に入れる欄（｛@名前｝）の設定です。古い版のアプリの画面で消した可能性があります。入れた値・写真は消えていません。このままだと、この欄が黒板に入りません。</div>
+    {kkLostLines.length>0?<>
+      <div style={{fontSize:11,color:"#555",marginBottom:8,fontFamily:"monospace",wordBreak:"break-all",lineHeight:1.5}}>{kkLostLines.map((x,i)=><div key={i}>＋ {x}</div>)}</div>
+      <button style={S.pri} onClick={kkAddLines}>設定の行を戻す（項目はそのまま）</button>
+    </>:<div style={{fontSize:12,color:"#B71C1C",fontWeight:700}}>撮影リストの画面で、「#共通 …」の行を足すか、項目の｛@名前｝を直してください。</div>}
+  </div>):null;
+  // v2.2.1：前の版の組み込みリストのままの工事（テンプレで名前を変えた項目の、前の名前が残っている）→ 新しいリストに替える案内。
+  // 替えるのは一覧・工事情報の画面だけ（区画を開いている間は、その区画の写しを編集しているので替えない）
+  const kkTplSame=(isKukaku&&!kkBroken)?([...(templates||[]).filter(t=>kkConfig(Array.isArray(t.items)?t.items:[]).on),...BUILTIN_TPLS].find(t=>t.name===header.workKind)||null):null;
+  const kkRn=(kkTplSame&&Array.isArray(kkTplSame.renamed))?kkTplSame.renamed:[];
+  const kkListIds=kkRn.length?new Set(mergeSteps([],checkItems||[]).map(x=>String(x.id))):null;
+  const kkOldList=!!kkListIds&&kkRn.some(([a,b])=>kkListIds.has("p:"+a)&&!kkListIds.has("p:"+b));
+  // 新しいリストなのに、前の名前の項目に写真が残っている（リストを替えたあとで、古い版のままの端末が撮って保存した時など）→ 今の項目へ移す案内
+  const kkStray=(kkListIds&&!kkOldList)?kkRn.reduce((n,[a,b])=>(kkListIds.has("p:"+a)||!kkListIds.has("p:"+b))?n:n+(points||[]).reduce((m,pt)=>{const arr=pt&&pt.photos&&pt.photos["p:"+a];return m+(Array.isArray(arr)?arr.length:0);},0),0):0;
+  const kkMoveStray=()=>{if(!kkStray)return;setPoints(p=>kkMigrate(p,kkTplSame));setToast("写真を今の項目に移しました");setTimeout(()=>setToast(""),2500);};
+  const kkStrayBox=(withBtn)=>kkStray>0?(<div style={{...S.c,background:"#FFF8E1",border:"2px solid #F9A825"}}>
+    <div style={{fontSize:14,fontWeight:700,color:"#E65100",marginBottom:4}}>前の項目の名前で撮った写真が {kkStray} 枚あります</div>
+    <div style={{fontSize:12,color:"#555",marginBottom:withBtn?8:0,lineHeight:1.5}}>古い版のままの端末で撮った写真です（その端末は、アプリを最新版に更新してください）。このままだと「リスト外」になり、工事写真PDFに出ません。{withBtn?"写真は消えていません。":"一覧に戻ると、今の項目に移せます。"}</div>
+    {withBtn&&<button style={S.pri} onClick={kkMoveStray}>今の項目に移す</button>}
+  </div>):null;
+  const kkUpgrade=()=>{if(!kkOldList)return;const ti=[...new Set(kkTplSame.items)];const n=mergeSteps([],ti).length;
+    if(!window.confirm(`撮影リストを新しい版（${n}項目）に替えますか？\n\n${kkTplSame.upgradeNote||""}\n\n外した項目・足した項目・並べ替えは、最初の状態に戻ります。\n写真・数字は消えません（前の項目の写真は、新しい項目に移ります）。`))return;
+    setPoints(p=>kkMigrate(p,kkTplSame));setCheckItems(ti);setToast("撮影リストを新しくしました");setTimeout(()=>setToast(""),2500);};
+  const kkOldBox=(withBtn)=>kkOldList?(<div style={{...S.c,background:"#E3F2FD",border:"2px solid #1565C0"}}>
+    <div style={{fontSize:14,fontWeight:700,color:"#0D47A1",marginBottom:4}}>この工事の撮影リストは、前の版のままです</div>
+    <div style={{fontSize:12,color:"#555",marginBottom:withBtn?8:0,lineHeight:1.5}}>新しいリストにすると、{kkTplSame.upgradeNote||"新しい項目が使えます。"}{withBtn?"写真・数字は消えません。":"一覧に戻ると替えられます。撮り始める前に替えてください。"}</div>
+    {withBtn&&<button style={S.pri} onClick={kkUpgrade}>新しいリストに替える</button>}
   </div>):null;
   const tSum=steps.reduce((s,st)=>s+(st.tKey&&design[st.tKey]?Number(design[st.tKey]):0),0)+(design.ta?Number(design.ta):0);
 
@@ -1968,7 +2128,7 @@ export default function App(){
   const fName={H:"H（深さ）",B:"B（幅）",Ba:"Ba（舗装幅）",D:"D（埋設深）",D2:"D②",ta:"ta（舗装厚）",A:"A（弁芯距離）",Hs:"Hs（シート）",Dm:"Dm（マーカー）"};
   const hdrName={projectName:"工事名",location:"工事箇所",diameter:"口径",projectType:"工事の種類",workKind:"工種",pipe2:"2条目",originId:"元の工事",kkOff:"撮らない区分"};
   const typeName={pipeType:"管種",roadType:"道路種別",surfaceType:"路面"};
-  const measLabel=(k)=>{let m=String(k||"").match(/^(\d+)_(f_)?(.+)$/);if(m)return`${stepLabel(m[1])} ${m[2]?m[3]:(fName[m[3]]||m[3])}`;m=String(k||"").match(/^(p:.+?)_f_(.+)$/);if(m)return`${stepLabel(m[1])} ${m[2]}`;return String(k||"");};
+  const measLabel=(k)=>{let m=String(k||"").match(/^(\d+)_(f_)?(.+)$/);if(m)return`${stepLabel(m[1])} ${m[2]?m[3]:(fName[m[3]]||m[3])}`;m=String(k||"").match(/^(p:.+?)_f_(.+)$/);if(m)return`${stepLabel(m[1])} ${m[2]}`;m=String(k||"").match(/^k:(.+)$/);if(m)return`条件 ${m[1]}`;return String(k||"");};
   const designLabel=(k)=>{if(k==="B")return"床付幅B";if(k==="Ba")return"舗装幅Ba";if(k==="ta")return"舗装厚ta";const st=steps.find(s=>s.tKey===k);return st?`${k}（${st.name}）`:String(k);};
   const chgWhere=(r)=>{const pt=r.pt?`${r.pt}・`:"";switch(r.area){
     case"type":return typeName[r.fld]||r.fld;case"header":return hdrName[r.fld]||r.fld;case"design":return`設計値 ${designLabel(r.fld)}`;
@@ -2387,7 +2547,7 @@ export default function App(){
           if(autoW){ctx.font=`bold ${labelFs}px ${FF}`;const mw=Math.max(0,...lines.map(([lk])=>ctx.measureText(String(lk)).width));labelW=Math.round(Math.min(bbW*0.36,Math.max(bbW*0.22,mw+pad*0.8)));}
           const valX=bbX+pad+labelW;const maxW=bbX+bbW-pad-valX;
           ctx.font=`bold ${valueFs}px ${FF}`;
-          const kin=(vl)=>{if(!autoW||vl.length<2)return vl;const o=[...vl];for(let i=1;i<o.length;i++){if(/^[）」』】〕)\]、。・]/.test(o[i])&&o[i].length<=3&&o[i-1].length>1){o[i]=o[i-1].slice(-1)+o[i];o[i-1]=o[i-1].slice(0,-1);}else if(/[（「『【〔(\[]$/.test(o[i-1])&&o[i-1].length>1){const cand=o[i-1].slice(-1)+o[i];if(ctx.measureText(cand).width<=maxW){o[i]=cand;o[i-1]=o[i-1].slice(0,-1);}}}return o;};const rows=lines.map(([kk,v])=>({k:kk,vl:kin(breakLines(ctx,String(v),maxW,(kk==="工事名"||kk==="工程"||kk==="管種"||kk==="工種")?2:1))}));
+          const kin=(vl)=>{if(!autoW||vl.length<2)return vl;const o=[...vl];let done=false;const cut=()=>{const all=o[0]+o[1];let best=null;for(let c=2;c<=all.length-3;c++){const ch=all[c],pv=all[c-1];let a=null,b=null;if(ch===" "||ch==="　"){a=all.slice(0,c);b=all.slice(c+1);}else if(/[（(「『【〔]/.test(ch)||/[・、／\/]/.test(pv)){a=all.slice(0,c);b=all.slice(c);}if(a===null)continue;a=a.trim();b=b.trim();if(a.length<2||b.length<3||ctx.measureText(a).width>maxW||ctx.measureText(b).width>maxW)continue;const sc=Math.abs(a.length-b.length);if(!best||sc<best.sc)best={sc,a,b};}if(best){o[0]=best.a;o[1]=best.b;done=true;}};if(o.length===2&&o[1].trim().length<=2&&o[0].length>=6)cut();for(let i=1;i<o.length;i++){if(/^[）」』】〕)\]、。・]/.test(o[i])&&o[i].length<=3&&o[i-1].length>1){o[i]=o[i-1].slice(-1)+o[i];o[i-1]=o[i-1].slice(0,-1);}else if(/[（「『【〔(\[]$/.test(o[i-1])&&o[i-1].length>1){const cand=o[i-1].slice(-1)+o[i];if(ctx.measureText(cand).width<=maxW){o[i]=cand;o[i-1]=o[i-1].slice(0,-1);}}}if(!done&&o.length===2&&o[0].length>=6&&!/^[（(「『【〔\s]/.test(o[1])&&!/([・、／\/\s]|年度|地区|工区|工事|線)$/.test(o[0]))cut();if(o.length===2){const t0=o[0].replace(/\s+$/,""),t1=o[1].replace(/^\s+/,"");if(t0&&t1){o[0]=t0;o[1]=t1;}}return o;};const rows=lines.map(([kk,v])=>({k:kk,vl:kin(breakLines(ctx,String(v),maxW,(kk==="工事名"||kk==="工程"||kk==="管種"||kk==="工種")?2:1))}));
           const n=rows.reduce((acc,r)=>acc+r.vl.length,0);
           return{h:pad*2+n*lineH,draw:(top)=>{
             let ty=top+pad+Math.round(lineH*0.78);
@@ -2407,7 +2567,7 @@ export default function App(){
           L=fitLayout(k=>tableLayout(k,rowsDef,albumCenter));
         }else{
           const step=mergedSteps.find(s=>s.id===photoStep)||steps.find(s=>s.id===photoStep);
-          if(step&&step.kk){kkDate=today();kkTime=nowTime();L=fitLayout(k=>kvLayout(k,kkBoardLines(step,cur,header,kkCfg.label,kkDate,kkTime),true));}else{
+          if(step&&step.kk){kkDate=today();kkTime=nowTime();L=fitLayout(k=>kvLayout(k,kkBoardLines(step,cur,header,kkCfg.label,kkDate,kkTime,kkCommonGet(kkCfg,cur)),true));}else{
           const lines=[];
           if(header.projectName)lines.push(["工事名",header.projectName]);
           lines.push(["分類",step.photoOnly?"施工状況":"出来形管理・施工状況"]);
@@ -2491,9 +2651,9 @@ export default function App(){
       const ti=[...new Set(Array.isArray(tpl.items)?tpl.items:[])];
       if(workMode==="kukaku"&&header.workKind===tpl.name){
         // 同じ工種をもう一度選んだ時：リストが変わっていれば、最初の状態に戻すか聞く
-        if(JSON.stringify(checkItems||[])===JSON.stringify(ti))return;
+        if(JSON.stringify(checkItems||[])===JSON.stringify(ti)){setPoints(p=>kkMigrate(p,tpl));return;}   // リストは同じ：前の項目に残った写真・数字があれば付け替えるだけ（無ければ何も変わらない）
         if(!window.confirm(`撮影リストを「${tpl.name}」の最初の状態に戻しますか？\n\n外した項目・足した項目・並べ替えが元に戻ります。\n写真・数字は消えません。`))return;
-        setCheckItems(ti);return;}
+        setPoints(p=>kkMigrate(p,tpl));setCheckItems(ti);return;}
       if(typeLocked){
         // 出来形の入力がある工事は切り替えない。ただし、この工種で撮った写真がある工事（古い版のアプリで公共に切り替わってしまった区画の工事）は戻せるようにする
         const ids=new Set(mergeSteps([],ti).map(x=>String(x.id)).filter(k=>/[｜|]/.test(k)));
@@ -2501,7 +2661,7 @@ export default function App(){
         if(!hasKk){window.alert("出来形の入力（実測値・出来形の写真）がある工事は、区画ごとの撮影に切り替えられません。\n\n取出しなどは、新しい工事（≡ → + 新規プロジェクト）を作ってください。");return;}
         if(!window.confirm(`この工事には「${tpl.name}」で撮った写真があります。\n区画ごとの撮影に戻しますか？\n\n写真・数字は消えません。出来形の工程で撮った写真は「リスト外」として残ります。`))return;
       }else if(hasAnyData&&!window.confirm(`工種を「${tpl.name}」に切り替えますか？\n（撮影済みの写真・測点は消えません）`))return;
-      setHeader(h=>({...h,projectType:"kukaku",workKind:tpl.name,diameter:""}));setCheckItems(ti);};
+      setHeader(h=>({...h,projectType:"kukaku",workKind:tpl.name,diameter:""}));setPoints(p=>kkMigrate(p,tpl));setCheckItems(ti);};
     return(<div style={{...S.w,zoom:fontScale}}>
     <div style={S.top}><h1 style={S.logo}>出来形かんたん <span style={{fontSize:10,color:"#bbb",fontWeight:500}}>v{APP_VERSION}</span></h1><div style={{display:"flex",alignItems:"center",gap:6}}><span style={S.bg}>{workMode==="simple"?"簡易":workMode==="kukaku"?`${kkCfg.label}ごと`:"1/3"}</span><button style={{...S.bk,fontSize:20,padding:"4px 8px"}} onClick={()=>setShowProjList(true)} title="プロジェクト一覧">≡</button></div></div>
     {rescueBanner}{restoreCenter}
@@ -2529,7 +2689,7 @@ export default function App(){
       <button style={S.pri} onClick={()=>setScreen("check")}>📷 撮影スタート →</button>
     </>}
     {workMode==="kukaku"&&<>
-      {kkFixBox}
+      {kkFixBox}{kkLostBox}{kkOldBox(true)}{kkStrayBox(true)}
       <div style={S.c}><div style={S.ch}>この工事で撮るもの</div>
         <div style={{fontSize:12,color:"#888",marginBottom:8}}>外した区分は撮影リストに出ません（撮った写真は消えません）。水道だけ・下水だけの時に外してください</div>
         <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
@@ -2709,6 +2869,23 @@ export default function App(){
     <div style={S.c}><div style={{display:"flex",gap:8}}>
       <div style={{flex:1}}><label style={S.lb}>{isKukaku?kkCfg.label:"測点"}</label><input style={{...S.inp,fontWeight:700,fontSize:18}} value={cur.name} onChange={e=>setCur(p=>({...p,name:e.target.value}))}/></div>
       {isKukaku?<div style={{flex:1,fontSize:12,color:"#888",alignSelf:"flex-end",paddingBottom:8,lineHeight:1.4}}>黒板の日付は、撮った日が自動で入ります</div>:<div style={{flex:1}}><label style={S.lb}>日付（既定・工程ごとに📅で上書き可）</label><input type="date" style={S.inp} value={cur.date||""} onChange={e=>setCur(p=>({...p,date:e.target.value}))}/></div>}</div></div>
+    {kkLostBox}{kkOldBox(false)}{kkStrayBox(false)}
+    {isKukaku&&kkComGroups.length>0&&(<div style={{...S.c,background:"#F3F8FF",border:"1px solid #90CAF9"}}>
+      <div style={{fontSize:14,fontWeight:800,color:"#0D47A1"}}>この{kkCfg.label}の条件</div>
+      <div style={{fontSize:12,color:"#555",margin:"2px 0 4px"}}>1回入れると、関係する項目の黒板に自動で入ります</div>
+      {kkComGroups.map(g=>(<div key={g.cat||"_"} style={{marginTop:8}}>
+        {g.cat&&<div style={{fontSize:12,fontWeight:700,color:"#1565C0",marginBottom:4}}>{g.cat}</div>}
+        <div style={{display:"flex",flexDirection:"column",gap:6}}>
+          {g.fields.map(f=>{const raw=cur.measured["k:"+f.k];const v=(raw===undefined||raw===null)?"":String(raw);
+            if(f.t==="choice"){const eff=v||f.def||"";return(<div key={f.k} style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}><span style={{fontSize:13,fontWeight:700,minWidth:72}}>{f.k}</span>
+              {f.o.map(o=>{const on=eff===o;return(<button key={o} onClick={()=>setKkCom(f.k,v===o?"":o)} style={{padding:"7px 12px",borderRadius:14,border:`1.5px solid ${on?"#1565C0":"#ccc"}`,background:on?"#1565C0":"#fff",color:on?"#fff":"#555",fontSize:14,fontWeight:700,cursor:"pointer"}}>{o}</button>);})}
+              {!v&&f.def&&<span style={{fontSize:11,color:"#888"}}>（最初の値）</span>}
+              {!eff&&<span style={{fontSize:11,color:"#E65100",fontWeight:700}}>未選択</span>}</div>);}
+            return(<div key={f.k} style={{display:"flex",alignItems:"center",gap:6}}><span style={{fontSize:13,fontWeight:700,minWidth:72}}>{f.k}</span>
+              <input inputMode="decimal" style={{...S.inp,width:96,textAlign:"right",fontSize:18,fontWeight:700,padding:"7px 8px"}} value={v} onChange={e=>setKkCom(f.k,e.target.value.replace(/[^0-9.\-]/g,""))} placeholder=""/><span style={{fontSize:17,fontWeight:800,color:"#333"}}>{f.u||""}</span></div>);})}
+        </div></div>))}
+      {mergedSteps.some(s=>(s.spec||[]).some(f=>f.t==="ref")&&((cur.photos&&cur.photos[s.id])||[]).length>0)&&<div style={{fontSize:11,color:"#8D6E00",marginTop:8,lineHeight:1.5}}>※ ここを変えても、撮影済みの写真の黒板は撮った時のままです（PDFの記入欄は新しい値になります）</div>}
+    </div>)}
     {mergedSteps.map((step,stepIdx)=>{
       const photos=(cur.photos&&cur.photos[step.id])||[];
       const seqBadge=(<span style={{fontSize:12,color:"#777",fontWeight:700,flexShrink:0,background:"#eee",borderRadius:6,padding:"2px 6px"}}>{stepIdx+1}/{mergedSteps.length}</span>);
@@ -2739,6 +2916,19 @@ export default function App(){
             </div>)}
           {(()=>{const spec=stepSpec(step);if(!spec||spec.length===0)return null;return renderFields(spec,(k)=>cur.measured[`${step.id}_f_${k}`]||"",(k,v)=>setCur(p=>({...p,measured:{...p.measured,[`${step.id}_f_${k}`]:v}})),{big:!!step.kk});})()}
           {step.kk&&(()=>{const em=kkEmptyNums(step,cur.measured);if(!em.length)return null;return done?(<div style={{fontSize:12,color:"#E65100",fontWeight:700,marginTop:6}}>⚠ 数字が空です：{em.join("・")}（撮った写真の黒板には入っていません）</div>):(<div style={{fontSize:12,color:"#1565C0",fontWeight:600,marginTop:6}}>先に数字を入れてから撮ると、黒板に入ります</div>);})()}
+          {step.kk&&(()=>{const refs=(stepSpec(step)||[]).filter(f=>f.t==="ref");if(!refs.length)return null;const g=kkCommonGet(kkCfg,cur);const have=refs.filter(f=>g(f.k)),miss=refs.filter(f=>!g(f.k));
+            return(<div style={{marginTop:6,fontSize:12,lineHeight:1.5}}>
+              {have.length>0&&<div style={{color:"#1565C0",fontWeight:600}}>{have.map(f=>`${f.k} ${g(f.k)}`).join("　")}<span style={{color:"#888",fontWeight:400,marginLeft:4}}>（{kkCfg.label}の条件から自動）</span></div>}
+              {miss.filter(f=>kkDeclared.has(f.k)).length>0&&<div style={{color:"#E65100",fontWeight:700}}>⚠ {kkCfg.label}の条件が空です：{miss.filter(f=>kkDeclared.has(f.k)).map(f=>f.k).join("・")}（上の「この{kkCfg.label}の条件」で入れると黒板に入ります）</div>}
+              {miss.filter(f=>!kkDeclared.has(f.k)).length>0&&<div style={{color:"#C62828",fontWeight:700}}>⚠ リストに「#共通」の行が無い欄：{miss.filter(f=>!kkDeclared.has(f.k)).map(f=>f.k).join("・")}（画面の上の赤い枠を見てください）</div>}
+            </div>);})()}
+          {step.kk&&(()=>{const pa=kkPartnerOf.get(step.id);if(!pa)return null;const pp=(cur.photos&&cur.photos[pa.id])||[];
+            if(!pp.length)return(<div style={{fontSize:12,color:"#888",marginTop:6}}>{pa.cat}の「{pa.title||pa.name}」は、まだ撮っていません</div>);
+            const ph=pp[pp.length-1];
+            return(<div style={{display:"flex",alignItems:"center",gap:8,marginTop:8,padding:6,background:"#FFF8E1",borderRadius:8,border:"1px solid #FFE082"}}>
+              <img src={ph.data} onClick={()=>setViewPhoto(ph.data)} style={{width:76,height:57,objectFit:"cover",borderRadius:6,border:"1px solid #ddd",cursor:"pointer",flexShrink:0}}/>
+              <span style={{fontSize:12,color:"#8D6E00",fontWeight:700,lineHeight:1.4}}>{pa.cat}の写真。同じ場所・同じ向きで撮ると、見開きで比べやすい</span></div>);})()}
+          {step.kk&&kkPairedIds.has(step.id)&&photos.length>1&&<div style={{fontSize:11,color:"#8D6E00",marginTop:6}}>見開きには、最後に撮った1枚が入ります（ほかの写真は後ろのページ）</div>}
           {bigCam(done)}
           {done&&(<div style={{display:"flex",gap:6,marginTop:8,flexWrap:"wrap"}}>
             {photos.map((ph,pi)=>(<div key={pi} style={{position:"relative"}}>
@@ -2882,7 +3072,7 @@ export default function App(){
       </>):(<>
         {isKukaku?(<div style={{...S.c,background:"#E3F2FD",border:"1px solid #90CAF9"}}>
           <div style={{fontSize:13,fontWeight:700,color:"#1565C0",marginBottom:4}}>この順番で各{kkCfg.label}の画面に並びます</div>
-          <div style={{fontSize:12,color:"#555",lineHeight:1.5}}>撮影は各{kkCfg.label}の画面で行います。項目の書き方：区分｜工種｜工程｛数字の欄 単位｝｛名前=固定の文字｝<br/>例：水道｜止水栓｜検測｛深さ cm｝。▲▼で順番を変えられます。使わない項目は×で外してください（「次はここ」が止まらないように）。⚙（#で始まる行）は設定です。</div></div>
+          <div style={{fontSize:12,color:"#555",lineHeight:1.5}}>撮影は各{kkCfg.label}の画面で行います。項目の書き方：区分｜工種｜工程｛数字の欄 単位｝｛名前=固定の文字｝｛@共通の欄｝<br/>例：水道｜止水栓｜検測｛深さ cm｝。「#共通」＝{kkCfg.label}ごとに1回入れる欄（* が最初の値）、「#見開き」＝PDFで左右のページに並べる区分。▲▼で順番を変えられます。使わない項目は×で外してください（「次はここ」が止まらないように）。⚙（#で始まる行）は設定です。</div></div>
         ):hasAnchors?(<div style={{...S.c,background:"#E3F2FD",border:"1px solid #90CAF9"}}>
           <div style={{fontSize:13,fontWeight:700,color:"#1565C0",marginBottom:4}}>この順序で各測点の入力画面に展開されます</div>
           <div style={{fontSize:12,color:"#555"}}>📐＝出来形管理（@で位置指定）／📷＝施工状況。撮影は各測点の画面で行います。項目の追加・削除で順序を調整できます。</div>
@@ -2904,7 +3094,7 @@ export default function App(){
             const rm=()=>{if(nPh>0&&!confirm(`「${pi.title}」には撮影済みの写真が${nPh}枚あります。\n項目を外すと一覧に出なくなります（写真は消えません。同じ項目を足すと戻ります）。外しますか？`))return;setCheckItems(p=>p.filter(x=>x!==item));};
             return(<div key={item} style={{...S.c,borderLeft:`4px solid ${isM?(lk.type==="unknown"?"#C62828":"#9E9E9E"):"#FFB74D"}`,padding:"8px 14px",display:"flex",alignItems:"center",gap:6}}>
               <span style={{fontSize:16,width:24,textAlign:"center"}}>{isM?"⚙":"📷"}</span>
-              <span style={{fontSize:13,fontWeight:600,flex:1,minWidth:0,color:isM?"#777":"#333"}}>{isM?<>{String(item).trim()}{lk.type==="unknown"&&<span style={{fontSize:11,color:"#C62828",marginLeft:6}}>（読めない設定。×で消せます）</span>}</>:<>{pi.cat&&<span style={{fontSize:11,color:"#1565C0",marginRight:4}}>{kkKindLabel(pi)}</span>}{pi.title}{pi.spec&&<span style={{fontSize:11,color:"#888",marginLeft:4}}>［{pi.spec.map(f=>f.t==="fix"?f.v:`${f.k}${f.u?` ${f.u}`:""}`).join("・")}］</span>}{nPh>0&&<span style={{fontSize:11,color:"#2E7D32",marginLeft:4}}>📷{nPh}</span>}</>}</span>
+              <span style={{fontSize:13,fontWeight:600,flex:1,minWidth:0,color:isM?"#777":"#333"}}>{isM?<>{String(item).trim()}{lk.type==="unknown"&&<span style={{fontSize:11,color:"#C62828",marginLeft:6}}>（読めない設定。×で消せます）</span>}</>:<>{pi.cat&&<span style={{fontSize:11,color:"#1565C0",marginRight:4}}>{kkKindLabel(pi)}</span>}{pi.title}{pi.spec&&<span style={{fontSize:11,color:"#888",marginLeft:4}}>［{pi.spec.map(f=>f.t==="fix"?f.v:f.t==="ref"?`@${f.k}`:`${f.k}${f.u?` ${f.u}`:""}`).join("・")}］</span>}{nPh>0&&<span style={{fontSize:11,color:"#2E7D32",marginLeft:4}}>📷{nPh}</span>}</>}</span>
               {!isM&&<><button onClick={()=>mv(-1)} style={mvBtn} title="上へ">▲</button><button onClick={()=>mv(1)} style={mvBtn} title="下へ">▼</button><button onClick={rm} style={{...S.sm,fontSize:12,color:"#C62828",padding:"4px 6px"}}>×</button></>}
               {isM&&(lk.type!=="mode"||item!==checkItems.find(x=>{const k=kkLine(x);return k&&k.type==="mode";}))&&<button onClick={()=>setCheckItems(p=>p.filter(x=>x!==item))} style={{...S.sm,fontSize:12,color:"#C62828",padding:"4px 6px"}}>×</button>}</div>);
           }
@@ -3004,14 +3194,20 @@ export default function App(){
     </div>);}
 
   // ═══ LIST ═══
-  const kkPdf=(title,cats)=>{generatePDF({header,pipeType,roadType,surfaceType,design,points,steps:mergedSteps,dia,od,D,H0,pipe2,od2,D2,mode:"status",kk:{label:kkCfg.label,title,cats,onlyShot:!kkWithBlank}});setToast(`工事写真PDF（${title}）`);setTimeout(()=>setToast(""),3000);};
+  const kkPdfSel=(isKukaku&&kkPdfPt!==null&&kkPdfPt<(points||[]).length)?kkPdfPt:null;
+  const kkPdf=(title,cats)=>{generatePDF({header,pipeType,roadType,surfaceType,design,points,steps:mergedSteps,dia,od,D,H0,pipe2,od2,D2,mode:"status",kk:{label:kkCfg.label,title,cats,onlyShot:!kkWithBlank,pairs:kkCfg.pairs,com:(pt)=>kkCommonGet(kkCfg,pt),only:kkPdfSel}});setToast(`工事写真PDF（${kkPdfSel!==null?`${points[kkPdfSel].name}・`:""}${title}）`);setTimeout(()=>setToast(""),3000);};
   const kkPdfBtn={...S.exp,margin:0,background:"#fff",color:"#1565C0",border:"1px solid #90CAF9",textAlign:"left"};
+  const kkPdfChip=(on)=>({padding:"6px 12px",borderRadius:14,border:`1.5px solid ${on?"#1565C0":"#90CAF9"}`,background:on?"#1565C0":"#fff",color:on?"#fff":"#1565C0",fontSize:13,fontWeight:700,cursor:"pointer"});
   const kkPdfCard=isKukaku?(<div style={{...S.c,background:"#E3F2FD",border:"1px solid #90CAF9"}}>
     <div style={{fontSize:14,fontWeight:700,color:"#1565C0",marginBottom:6}}>📄 工事写真PDF（{kkCfg.label}ごと・黒板の内容を記入欄へ）</div>
+    {(points||[]).length>1&&(<div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>
+      <button style={kkPdfChip(kkPdfSel===null)} onClick={()=>setKkPdfPt(null)}>すべての{kkCfg.label}</button>
+      {points.map((pt,i)=>(<button key={i} style={kkPdfChip(kkPdfSel===i)} onClick={()=>setKkPdfPt(i)}>{pt.name}だけ</button>))}</div>)}
     <div style={{display:"flex",flexDirection:"column",gap:6}}>
       {kkCfg.pdf.map(p=>(<button key={p.name} style={kkPdfBtn} onClick={()=>kkPdf(p.name,p.cats)}>{p.name}<span style={{fontSize:11,color:"#888",marginLeft:6}}>（{p.cats.join("・")}）</span></button>))}
       <button style={kkPdfBtn} onClick={()=>kkPdf("全部",null)}>全部</button></div>
     <label style={{display:"flex",alignItems:"center",gap:6,fontSize:12,color:"#555",marginTop:8}}><input type="checkbox" checked={kkWithBlank} onChange={e=>setKkWithBlank(e.target.checked)}/>まだ撮っていない項目も枠だけ入れる（取り忘れの確認用）</label>
+    {kkCfg.pairs.length>0&&<div style={{fontSize:11,color:"#555",marginTop:6,lineHeight:1.5}}>{kkCfg.pairs[0].a}と{kkCfg.pairs[0].b}は見開き（表紙 → 左ページ＝{kkCfg.pairs[0].a}、右ページ＝{kkCfg.pairs[0].b}）。両面印刷で向かい合います</div>}
   </div>):null;
   const syncBadge=unsynced>0?{t:`⚠ 写真未送信${unsynced}枚`,c:"#C62828",bg:"#FFEBEE"}:syncStatus==="synced"?{t:"☁ 同期済",c:"#2E7D32",bg:"#E8F5E9"}:syncStatus==="syncing"?{t:"☁ 同期中…",c:"#E65100",bg:"#FFF3E0"}:{t:"⚠ オフライン",c:"#C62828",bg:"#FFEBEE"};
   return(<div style={{...S.w,zoom:fontScale}}>
@@ -3019,7 +3215,7 @@ export default function App(){
       <h1 style={{fontSize:16,fontWeight:700,margin:0,flex:1,textAlign:"center",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{header.projectName||"出来形管理"}</h1>
       <span style={{fontSize:12,fontWeight:600,color:syncBadge.c,background:syncBadge.bg,padding:"3px 8px",borderRadius:10,whiteSpace:"nowrap"}}>{syncBadge.t}</span>
       <button style={{...S.bk,fontSize:18,padding:"4px 8px"}} onClick={()=>setShowProjList(true)} title="プロジェクト一覧">≡</button></div>
-    {rescueBanner}{restoreCenter}{kkFixBox}
+    {rescueBanner}{restoreCenter}{kkFixBox}{kkLostBox}{kkOldBox(true)}{kkStrayBox(true)}
     <div style={{display:"flex",gap:6,fontSize:12,color:"#888",padding:"0 4px",marginBottom:10,flexWrap:"wrap"}}>
       {isKukaku?(<><span>{header.workKind}</span><span>{kkCfg.label}ごとに{mergedSteps.length}項目</span></>):(<><span>{PL[pipeType]}</span><span>φ{dia}</span><span>{road.label}</span><span>{steps.length}工程</span></>)}</div>
     {points.length===0?(<div style={{textAlign:"center",padding:"40px 16px",color:"#888"}}>
