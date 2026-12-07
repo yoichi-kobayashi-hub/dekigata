@@ -277,7 +277,7 @@ function getOD(p,d){return(p==="DCIP"?OD_DCIP:p==="HPPE"?OD_HPPE:{})[d]||0;}
 function getDias(p){return p==="DCIP"?DIAS_DCIP:p==="HPPE"?DIAS_HPPE:[];}
 function calcH0(p,D,d){const od=getOD(p,d);return p==="HPPE"?D+od+100:D+od;}
 const FM={H:{label:"深さ",minus:30,plus:30},B:{label:"幅",minus:50,plus:null},Ba:{label:"舗装幅",minus:25,plus:null},D:{label:"埋設深",minus:30,plus:30},D2:{label:"埋設深②",minus:30,plus:30},ta:{label:"舗装厚",minus:7,plus:null},t0:{label:"基礎砂",minus:30,plus:30},t1:{label:"保護砂",minus:30,plus:30},t2:{label:"発生土",minus:30,plus:30},t3:{label:"発生土",minus:30,plus:30},t4:{label:"発生土",minus:30,plus:30},t5:{label:"路盤",minus:30,plus:30},t6:{label:"路盤",minus:30,plus:30},t7:{label:"路盤",minus:30,plus:30},A:{label:"弁芯距離",minus:null,plus:25},Hs:{label:"シート",minus:30,plus:30},Dm:{label:"マーカー",minus:30,plus:30}};
-const APP_VERSION="2.2.1";
+const APP_VERSION="2.2.2";
 const PL={DCIP:"DCIP(GX)",HPPE:"HPPE",SHIKIRI:"仕切弁筐"};
 // キーワード判定（URLの ?ky=shinano でも解除。一度解除した端末は記憶）
 function kwOk(v){const t=String(v||"").trim();return t.toLowerCase()==="shinano"||t==="信濃";}
@@ -1429,7 +1429,7 @@ export default function App(){
   const[newVer,setNewVer]=useState(false);
   const[fontScale,setFontScale]=useState(()=>{try{const v=localStorage.getItem("dekigata_zoom");return v?Number(v):1.15;}catch(e){return 1.15;}});
   const setZoom=(z)=>{setFontScale(z);try{localStorage.setItem("dekigata_zoom",String(z));}catch(e){}};
-  const[checkDims,setCheckDims]=useState({});const[kkWithBlank,setKkWithBlank]=useState(false);const[kkPdfPt,setKkPdfPt]=useState(null);
+  const[checkDims,setCheckDims]=useState({});const[kkWithBlank,setKkWithBlank]=useState(false);const[kkPdfPt,setKkPdfPt]=useState(null);const[kkTab,setKkTab]=useState(null);   // 区画の画面で選んでいる区分のタブ（null＝すべて）
   const[photoTrash,setPhotoTrash]=useState([]);
   const[storageWarn,setStorageWarn]=useState(false);storageWarnSetter=setStorageWarn;
   const[restoreOpen,setRestoreOpen]=useState(false);
@@ -1593,7 +1593,7 @@ export default function App(){
       if(nb>0||countRawPending(n)>0){dirtyRef.current=true;setTimeout(()=>{if(syncSaveRef.current)syncSaveRef.current();},1500);}
       setInited(true);
       // 設定済みの工事は、いきなり入力画面から（工事情報→設計値を毎回通らない）
-      setScreen(landingFor(n));setKkPdfPt(null);
+      setScreen(landingFor(n));setKkPdfPt(null);setKkTab(null);
       const pid=currentProjId;setTimeout(()=>{if(hydrateRef.current)hydrateRef.current(pid);},200);
       // 前回送り切れなかった変更の記録を倉庫へ
       setTimeout(()=>{if(uploadLogsRef.current&&currentProjIdRef.current===pid)uploadLogsRef.current(true,false);},4000);
@@ -2811,7 +2811,17 @@ export default function App(){
     const doneState=(st)=>{const ph=((cur.photos&&cur.photos[st.id])||[]).length>0;if(st.photoOnly)return ph?"done":"none";const filled=st.inputs.length>0&&st.inputs.every(f=>{const v=cur.measured[`${st.id}_${f}`];return v!==undefined&&v!=="";});if(filled&&ph)return"done";if(filled||ph)return"partial";return"none";};
     const doneN=mergedSteps.filter(st=>doneState(st)==="done").length;
     const firstOpen=mergedSteps.findIndex(st=>doneState(st)!=="done");
-    const jumpTo=(i)=>{const el=document.getElementById(`stepcard-${i}`);if(el)el.scrollIntoView({behavior:"smooth",block:"start"});};
+    // v2.2.2：区分のタブ。tabOn＝選んでいる区分（区分が2つ以上ある区画の工事だけ）。tabIdx＝今並べる項目の番号
+    const kkCats=isKukaku?[...new Set(mergedSteps.filter(s=>s.kk&&s.cat).map(s=>s.cat))]:[];
+    const tabOn=(kkCats.length>=2&&kkTab&&kkCats.includes(kkTab))?kkTab:null;
+    const catIdx=(c)=>mergedSteps.map((s,i)=>i).filter(i=>!c||mergedSteps[i].cat===c);
+    const tabIdx=catIdx(tabOn);
+    const vDone=tabOn?tabIdx.filter(i=>doneState(mergedSteps[i])==="done").length:doneN;
+    // タブの「次」＝その区分で最後に撮った項目より後ろの、まだ撮っていない最初の項目（飛ばした項目に戻らない）。後ろに無ければ、飛ばした項目の最初
+    const vNext=(()=>{if(!tabOn)return firstOpen;let last=-1;tabIdx.forEach(i=>{if(doneState(mergedSteps[i])!=="none")last=i;});
+      const a=tabIdx.find(i=>i>last&&doneState(mergedSteps[i])!=="done");if(a!==undefined)return a;const b=tabIdx.find(i=>doneState(mergedSteps[i])!=="done");return b===undefined?-1:b;})();
+    const jumpTo=(i)=>{const el=document.getElementById(`stepcard-${i}`);if(!el)return;if(isKukaku){const hd=document.getElementById("entry-sticky");if(hd)el.style.scrollMarginTop=`${hd.offsetHeight+8}px`;}el.scrollIntoView({behavior:"smooth",block:"start"});};
+    const pickTab=(c)=>{setKkTab(c);setTimeout(()=>{if(!c){window.scrollTo({top:0});return;}const l=catIdx(c);if(l.length)jumpTo(l[0]);},60);};
     const stCol=(d)=>d==="done"?"#2E7D32":d==="partial"?"#F9A825":"#ccc";
     // 狙いH と「あとで×になりそう」（v2.1.8）
     const winMap=planWindows(steps,design,H0,D,cur.measured,surfaceType);
@@ -2853,18 +2863,22 @@ export default function App(){
     return(<div style={{...S.w,zoom:fontScale}}>
     <input ref={fileRef} type="file" accept="image/*" capture="environment" style={{display:"none"}} onChange={onPhotoTaken}/>
     <div style={S.top}><button style={S.bk} onClick={()=>setScreen("list")}>← 戻る</button><span style={S.bg}>{cur.name}</span></div>
-    <div style={{position:"sticky",top:0,zIndex:50,background:"var(--color-background-primary,#fff)",padding:"8px 6px",marginBottom:8,borderBottom:"1px solid #e0e0e0"}}>
+    <div id="entry-sticky" style={{position:"sticky",top:0,zIndex:50,background:"var(--color-background-primary,#fff)",padding:"8px 6px",marginBottom:8,borderBottom:"1px solid #e0e0e0"}}>
       <div style={{display:"flex",alignItems:"center",gap:8}}>
         <div style={{flex:1,minWidth:0}}>
-          <div style={{fontSize:15,fontWeight:700}}>完了 {doneN} / {mergedSteps.length}{firstOpen>=0&&<span style={{fontSize:12,color:"#E65100",marginLeft:8}}>次：{stepShort(mergedSteps[firstOpen])}</span>}{firstOpen<0&&<span style={{fontSize:12,color:"#2E7D32",marginLeft:8}}>全工程 完了 ✅</span>}</div>
-          <div style={{height:8,background:"#eee",borderRadius:4,marginTop:5,overflow:"hidden"}}><div style={{width:`${mergedSteps.length?Math.round(doneN/mergedSteps.length*100):0}%`,height:"100%",background:firstOpen<0?"#2E7D32":"#1565C0",transition:"width .3s"}}/></div>
+          <div style={{fontSize:15,fontWeight:700}}>{tabOn?`${tabOn} `:""}完了 {vDone} / {tabIdx.length}{vNext>=0&&<span style={{fontSize:12,color:"#E65100",marginLeft:8}}>次：{stepShort(mergedSteps[vNext])}</span>}{vNext<0&&<span style={{fontSize:12,color:"#2E7D32",marginLeft:8}}>{tabOn?`${tabOn}は`:"全工程"} 完了 ✅</span>}</div>
+          <div style={{height:8,background:"#eee",borderRadius:4,marginTop:5,overflow:"hidden"}}><div style={{width:`${tabIdx.length?Math.round(vDone/tabIdx.length*100):0}%`,height:"100%",background:vNext<0?"#2E7D32":"#1565C0",transition:"width .3s"}}/></div>
         </div>
         {(()=>{const b=unsynced>0?{t:`⚠ 未送信${unsynced}枚`,c:"#C62828",bg:"#FFEBEE"}:syncStatus==="synced"?{t:"☁ 同期済",c:"#2E7D32",bg:"#E8F5E9"}:syncStatus==="syncing"?{t:"☁ 同期中…",c:"#E65100",bg:"#FFF3E0"}:{t:"⚠ オフライン",c:"#C62828",bg:"#FFEBEE"};return(<span style={{fontSize:11,fontWeight:700,color:b.c,background:b.bg,padding:"4px 8px",borderRadius:10,whiteSpace:"nowrap"}}>{b.t}</span>);})()}
-        <button onClick={()=>jumpTo(firstOpen<0?mergedSteps.length-1:firstOpen)} style={{...S.camBtn,padding:"9px 12px",whiteSpace:"nowrap"}}>▼ 次へ</button>
+        <button onClick={()=>jumpTo(vNext<0?tabIdx[tabIdx.length-1]:vNext)} style={{...S.camBtn,padding:"9px 12px",whiteSpace:"nowrap"}}>▼ 次へ</button>
       </div>
       <div style={{display:"flex",gap:3,marginTop:6,flexWrap:"wrap"}}>
-        {mergedSteps.map((st,i)=>{const d=doneState(st);return(<button key={st.id} onClick={()=>jumpTo(i)} title={st.name} style={{width:14,height:14,borderRadius:3,border:"none",padding:0,background:stCol(d),cursor:"pointer",opacity:d==="none"?0.5:1}}/>);})}
+        {tabIdx.map(i=>{const st=mergedSteps[i];const d=doneState(st);return(<button key={st.id} onClick={()=>jumpTo(i)} title={st.name} style={{width:14,height:14,borderRadius:3,border:"none",padding:0,background:stCol(d),cursor:"pointer",opacity:d==="none"?0.5:1}}/>);})}
       </div>
+      {kkCats.length>=2&&(<div id="kk-tabs" style={{display:"flex",gap:6,marginTop:8,overflowX:"auto",WebkitOverflowScrolling:"touch",paddingBottom:2}}>
+        {[null,...kkCats].map(c=>{const on=(tabOn||null)===c;const l=catIdx(c);const dn=l.filter(i=>doneState(mergedSteps[i])==="done").length;const all=l.length>0&&dn===l.length;
+          return(<button key={c||"_all"} onClick={()=>pickTab(c)} style={{flexShrink:0,padding:"8px 12px",borderRadius:16,border:`1.5px solid ${on?"#1565C0":all?"#A5D6A7":"#ccc"}`,background:on?"#1565C0":all?"#F1F8E9":"#fff",color:on?"#fff":all?"#2E7D32":"#444",fontSize:14,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>{c||"すべて"}<span style={{fontSize:11,fontWeight:600,marginLeft:5,opacity:0.85}}>{dn}/{l.length}</span></button>);})}
+      </div>)}
     </div>
     <div style={S.c}><div style={{display:"flex",gap:8}}>
       <div style={{flex:1}}><label style={S.lb}>{isKukaku?kkCfg.label:"測点"}</label><input style={{...S.inp,fontWeight:700,fontSize:18}} value={cur.name} onChange={e=>setCur(p=>({...p,name:e.target.value}))}/></div>
@@ -2887,9 +2901,10 @@ export default function App(){
       {mergedSteps.some(s=>(s.spec||[]).some(f=>f.t==="ref")&&((cur.photos&&cur.photos[s.id])||[]).length>0)&&<div style={{fontSize:11,color:"#8D6E00",marginTop:8,lineHeight:1.5}}>※ ここを変えても、撮影済みの写真の黒板は撮った時のままです（PDFの記入欄は新しい値になります）</div>}
     </div>)}
     {mergedSteps.map((step,stepIdx)=>{
+      if(tabOn&&step.cat!==tabOn)return null;
       const photos=(cur.photos&&cur.photos[step.id])||[];
-      const seqBadge=(<span style={{fontSize:12,color:"#777",fontWeight:700,flexShrink:0,background:"#eee",borderRadius:6,padding:"2px 6px"}}>{stepIdx+1}/{mergedSteps.length}</span>);
-      const isNext=stepIdx===firstOpen;
+      const seqBadge=(<span style={{fontSize:12,color:"#777",fontWeight:700,flexShrink:0,background:"#eee",borderRadius:6,padding:"2px 6px"}}>{tabOn?tabIdx.indexOf(stepIdx)+1:stepIdx+1}/{tabIdx.length}</span>);
+      const isNext=stepIdx===vNext;
       const dSt=doneState(step);
       const statusTag=dSt==="done"?(<span style={{fontSize:12,fontWeight:700,color:"#2E7D32",background:"#E8F5E9",borderRadius:10,padding:"2px 8px",flexShrink:0}}>✅ 完了</span>)
         :isNext?(<span style={{fontSize:12,fontWeight:700,color:"#fff",background:"#1565C0",borderRadius:10,padding:"2px 8px",flexShrink:0}}>▶ 次はここ</span>)
@@ -2898,7 +2913,7 @@ export default function App(){
       const bigCam=(done)=>(<button onClick={()=>takePhoto(step.id)} style={{width:"100%",marginTop:10,padding:"14px",fontSize:17,fontWeight:700,borderRadius:12,border:done?"2px solid #A5D6A7":"none",background:done?"#fff":"#1565C0",color:done?"#2E7D32":"#fff",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>{done?`📷 追加で撮る（${photos.length}枚 撮影済）`:"📷 撮影する"}</button>);
       if(step.photoOnly){
         const done=photos.length>0;
-        const kkHdr=(step.kk&&step.cat&&(stepIdx===0||(mergedSteps[stepIdx-1].cat||"")!==step.cat))?(<div style={{margin:"16px 4px 6px",fontSize:14,fontWeight:800,color:"#0D47A1",borderBottom:"2px solid #90CAF9",paddingBottom:3}}>■ {step.cat}</div>):null;
+        const kkHdr=(!tabOn&&step.kk&&step.cat&&(stepIdx===0||(mergedSteps[stepIdx-1].cat||"")!==step.cat))?(<div style={{margin:"16px 4px 6px",fontSize:14,fontWeight:800,color:"#0D47A1",borderBottom:"2px solid #90CAF9",paddingBottom:3}}>■ {step.cat}</div>):null;
         const card=(<div key={step.id} id={`stepcard-${stepIdx}`} style={{...S.c,padding:"12px 14px",background:done?"#F1F8E9":isNext?"#F5F9FF":"#FAFAF5",borderLeft:`5px solid ${done?"#2E7D32":isNext?"#1565C0":"#FFB74D"}`,scrollMarginTop:90,...cardFrame}}>
           {step.kk?(<div>
             <div style={{display:"flex",alignItems:"center",gap:8}}>
