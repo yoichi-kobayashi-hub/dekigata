@@ -277,7 +277,7 @@ function getOD(p,d){return(p==="DCIP"?OD_DCIP:p==="HPPE"?OD_HPPE:{})[d]||0;}
 function getDias(p){return p==="DCIP"?DIAS_DCIP:p==="HPPE"?DIAS_HPPE:[];}
 function calcH0(p,D,d){const od=getOD(p,d);return p==="HPPE"?D+od+100:D+od;}
 const FM={H:{label:"深さ",minus:30,plus:30},B:{label:"幅",minus:50,plus:null},Ba:{label:"舗装幅",minus:25,plus:null},D:{label:"埋設深",minus:30,plus:30},D2:{label:"埋設深②",minus:30,plus:30},ta:{label:"舗装厚",minus:7,plus:null},t0:{label:"基礎砂",minus:30,plus:30},t1:{label:"保護砂",minus:30,plus:30},t2:{label:"発生土",minus:30,plus:30},t3:{label:"発生土",minus:30,plus:30},t4:{label:"発生土",minus:30,plus:30},t5:{label:"路盤",minus:30,plus:30},t6:{label:"路盤",minus:30,plus:30},t7:{label:"路盤",minus:30,plus:30},A:{label:"弁芯距離",minus:null,plus:25},Hs:{label:"シート",minus:30,plus:30},Dm:{label:"マーカー",minus:30,plus:30}};
-const APP_VERSION="2.2.3";
+const APP_VERSION="2.2.4";
 const PL={DCIP:"DCIP(GX)",HPPE:"HPPE",SHIKIRI:"仕切弁筐"};
 // キーワード判定（URLの ?ky=shinano でも解除。一度解除した端末は記憶）
 function kwOk(v){const t=String(v||"").trim();return t.toLowerCase()==="shinano"||t==="信濃";}
@@ -563,7 +563,8 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
 .kkdoc .step-card{margin-bottom:1.5mm;padding:1.5mm;gap:2mm}
 .kkdoc .step-card.st{grid-template-columns:1.75fr 1fr}
 .kkdoc .step-card.st.mr{grid-template-columns:1fr 1.75fr}
-.kkdoc .ftr{margin-top:0;padding-top:1mm}`;
+.kkdoc .ftr{margin-top:0;padding-top:1mm}
+.kk-fill{flex:1;min-height:0;margin-bottom:1.5mm;padding:1.5mm;border:0.5px solid transparent}`;
 
   let html=`<html><head><meta charset="utf-8"><title>${kk?htmlEsc(`工事写真_${header.projectName||""}${(kk.only!==undefined&&kk.only!==null&&points[kk.only])?`_${points[kk.only].name}`:""}${kk.title?`_${kk.title}`:""}`):`出来形_${header.projectName||""}`}</title><style>${css}</style></head><body>`;
 
@@ -817,6 +818,7 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
       bb+=`</div>`;
       return`<div class="step-card st${mirror?" mr":""}">${mirror?bb+pho:pho+bb}</div>`;};
     let pageNo=0;html+=`<div class="kkdoc">`;
+    const fill=(n)=>`<div class="kk-fill"></div>`.repeat(Math.max(0,perPage-n));   // 3枚に満たないページ：空の段で埋めて、写真の大きさをそろえる
     const pts=(kk.only===undefined||kk.only===null)?points:points.filter((_,i)=>i===kk.only);
     pts.forEach(pt=>{
       const phs=(st)=>((pt.photos||{})[st.id])||[];
@@ -844,15 +846,15 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
         for(let r0=0;r0<rows.length;r0+=perPage){const part=rows.slice(r0,r0+perPage);
           html+=`<div class="step-page"><div class="step-hdr"><span>${htmlEsc(pt.name)} — ${htmlEsc(part[0].pr.a)}</span><span style="font-size:10px;color:#888">${sub}</span></div>`;
           part.forEach(r=>{html+=cardHtml(r.sa,pt,r.pa,`${htmlEsc(r.sa.cat||"")}　${htmlEsc(tt(r.sa))}`,false);});
-          html+=`${ftr}</div>`;pageNo++;
+          html+=`${fill(part.length)}${ftr}</div>`;pageNo++;
           html+=`<div class="step-page"><div class="step-hdr"><span>${htmlEsc(pt.name)} — ${htmlEsc(part[0].pr.b)}</span><span style="font-size:10px;color:#888">${sub}</span></div>`;
           part.forEach(r=>{html+=cardHtml(r.sb,pt,r.pb,`${htmlEsc(r.sb.cat||"")}　${htmlEsc(tt(r.sb))}`,true);});
-          html+=`${ftr}</div>`;pageNo++;}
+          html+=`${fill(part.length)}${ftr}</div>`;pageNo++;}
       }
       for(let c0=0;c0<cards.length;c0+=perPage){
         html+=`<div class="step-page"><div class="step-hdr"><span>${htmlEsc(pt.name)} — 工事写真</span><span style="font-size:10px;color:#888">${sub}</span></div>`;
         for(let i=0;i<perPage&&c0+i<cards.length;i++){const {st,p}=cards[c0+i];html+=cardHtml(st,pt,p,`${c0+i+1}/${cards.length}　${htmlEsc(tt(st))}`,false);}
-        html+=`${ftr}</div>`;pageNo++;
+        html+=`${fill(Math.min(perPage,cards.length-c0))}${ftr}</div>`;pageNo++;
       }
     });
     html+=`</div>`;
