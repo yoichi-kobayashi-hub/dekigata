@@ -277,7 +277,7 @@ function getOD(p,d){return(p==="DCIP"?OD_DCIP:p==="HPPE"?OD_HPPE:{})[d]||0;}
 function getDias(p){return p==="DCIP"?DIAS_DCIP:p==="HPPE"?DIAS_HPPE:[];}
 function calcH0(p,D,d){const od=getOD(p,d);return p==="HPPE"?D+od+100:D+od;}
 const FM={H:{label:"深さ",minus:30,plus:30},B:{label:"幅",minus:50,plus:null},Ba:{label:"舗装幅",minus:25,plus:null},D:{label:"埋設深",minus:30,plus:30},D2:{label:"埋設深②",minus:30,plus:30},ta:{label:"舗装厚",minus:7,plus:null},t0:{label:"基礎砂",minus:30,plus:30},t1:{label:"保護砂",minus:30,plus:30},t2:{label:"発生土",minus:30,plus:30},t3:{label:"発生土",minus:30,plus:30},t4:{label:"発生土",minus:30,plus:30},t5:{label:"路盤",minus:30,plus:30},t6:{label:"路盤",minus:30,plus:30},t7:{label:"路盤",minus:30,plus:30},A:{label:"弁芯距離",minus:null,plus:25},Hs:{label:"シート",minus:30,plus:30},Dm:{label:"マーカー",minus:30,plus:30}};
-const APP_VERSION="2.2.4";
+const APP_VERSION="2.2.5";
 const PL={DCIP:"DCIP(GX)",HPPE:"HPPE",SHIKIRI:"仕切弁筐"};
 // キーワード判定（URLの ?ky=shinano でも解除。一度解除した端末は記憶）
 function kwOk(v){const t=String(v||"").trim();return t.toLowerCase()==="shinano"||t==="信濃";}
@@ -2875,6 +2875,7 @@ export default function App(){
     <div style={S.top}><button style={S.bk} onClick={()=>setScreen("list")}>← 戻る</button><span style={S.bg}>{cur.name}</span></div>
     <div id="entry-sticky" style={{position:"sticky",top:0,zIndex:50,background:"var(--color-background-primary,#fff)",padding:"8px 6px",marginBottom:8,borderBottom:"1px solid #e0e0e0"}}>
       <div style={{display:"flex",alignItems:"center",gap:8}}>
+        <button onClick={savePoint} style={{flexShrink:0,padding:"9px 10px",borderRadius:10,border:"1.5px solid #90A4AE",background:"#fff",color:"#37474F",fontSize:14,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>← 一覧</button>
         <div style={{flex:1,minWidth:0}}>
           <div style={{fontSize:15,fontWeight:700}}>{tabOn?`${tabOn} `:""}完了 {vDone} / {tabIdx.length}{vNext>=0&&<span style={{fontSize:12,color:"#E65100",marginLeft:8}}>次：{stepShort(mergedSteps[vNext])}</span>}{vNext<0&&<span style={{fontSize:12,color:"#2E7D32",marginLeft:8}}>{tabOn?`${tabOn}は`:"全工程"} 完了 ✅</span>}</div>
           <div style={{height:8,background:"#eee",borderRadius:4,marginTop:5,overflow:"hidden"}}><div style={{width:`${tabIdx.length?Math.round(vDone/tabIdx.length*100):0}%`,height:"100%",background:vNext<0?"#2E7D32":"#1565C0",transition:"width .3s"}}/></div>
@@ -3128,6 +3129,7 @@ export default function App(){
             return(<div key={item} style={{...S.c,borderLeft:`4px solid ${isA?"#1565C0":"#FFB74D"}`,padding:"8px 14px",display:"flex",alignItems:"center",gap:8}}>
               <span style={{fontSize:16,width:24,textAlign:"center"}}>{isA?"📐":"📷"}</span>
               <span style={{fontSize:13,fontWeight:600,flex:1,color:isA?"#1565C0":"#333"}}>{isA?String(item).trim().slice(1)+"（出来形管理）":item}</span>
+              {!isA&&[[-1,"▲","上へ"],[1,"▼","下へ"]].map(([d,t,ti])=>(<button key={t} title={ti} onClick={()=>setCheckItems(p=>{const i=p.indexOf(item);const j=i+d;if(i<0||j<0||j>=p.length)return p;const n=[...p];n.splice(i,1);n.splice(j,0,item);return n;})} style={{...S.sm,fontSize:13,color:"#1565C0",padding:"4px 7px"}}>{t}</button>))}
               <button onClick={()=>delItem(item)} style={{...S.sm,fontSize:12,color:"#C62828",padding:"4px 6px"}}>×</button></div>);
           }
           return(<div key={item} style={{...S.c,borderLeft:`4px solid ${done?"#2E7D32":"#FFB74D"}`,padding:"10px 14px"}}>
