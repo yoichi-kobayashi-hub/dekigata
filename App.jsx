@@ -277,7 +277,7 @@ function getOD(p,d){return(p==="DCIP"?OD_DCIP:p==="HPPE"?OD_HPPE:{})[d]||0;}
 function getDias(p){return p==="DCIP"?DIAS_DCIP:p==="HPPE"?DIAS_HPPE:[];}
 function calcH0(p,D,d){const od=getOD(p,d);return p==="HPPE"?D+od+100:D+od;}
 const FM={H:{label:"深さ",minus:30,plus:30},B:{label:"幅",minus:50,plus:null},Ba:{label:"舗装幅",minus:25,plus:null},D:{label:"埋設深",minus:30,plus:30},D2:{label:"埋設深②",minus:30,plus:30},ta:{label:"舗装厚",minus:7,plus:null},t0:{label:"基礎砂",minus:30,plus:30},t1:{label:"保護砂",minus:30,plus:30},t2:{label:"発生土",minus:30,plus:30},t3:{label:"発生土",minus:30,plus:30},t4:{label:"発生土",minus:30,plus:30},t5:{label:"路盤",minus:30,plus:30},t6:{label:"路盤",minus:30,plus:30},t7:{label:"路盤",minus:30,plus:30},A:{label:"弁芯距離",minus:null,plus:25},Hs:{label:"シート",minus:30,plus:30},Dm:{label:"マーカー",minus:30,plus:30}};
-const APP_VERSION="2.2.5";
+const APP_VERSION="2.2.6";
 const PL={DCIP:"DCIP(GX)",HPPE:"HPPE",SHIKIRI:"仕切弁筐"};
 // キーワード判定（URLの ?ky=shinano でも解除。一度解除した端末は記憶）
 function kwOk(v){const t=String(v||"").trim();return t.toLowerCase()==="shinano"||t==="信濃";}
@@ -558,12 +558,13 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
 .step-title{font-weight:bold;font-size:12px;margin-bottom:2mm;padding-bottom:1mm;border-bottom:1px solid #ddd}
 .ftr{font-size:10px;color:#666;display:flex;justify-content:space-between;margin-top:2mm;padding-top:2mm;border-top:0.5px solid #ccc;flex-shrink:0}
 /* v2.2.3 区画の工事写真：紙の下まで使って写真を大きく。A4の刷れる高さは285mm（余白6mm）。ページの箱がそれを越えると次の紙にあふれて見開きがずれるので283mm。0.97倍の縮小はここでは掛けない */
-.kkdoc .step-page{height:283mm;transform:none;width:100%}
-.kkdoc .step-hdr{margin-bottom:1.5mm;padding-bottom:1mm}
-.kkdoc .step-card{margin-bottom:1.5mm;padding:1.5mm;gap:2mm}
+/* v2.2.6 公共の写真のページ（出来形管理写真・施工状況写真）も同じく紙の下まで使う（.pubdoc）。検査記録表の表紙は今のまま */
+.kkdoc .step-page,.pubdoc .step-page{height:283mm;transform:none;width:100%}
+.kkdoc .step-hdr,.pubdoc .step-hdr{margin-bottom:1.5mm;padding-bottom:1mm}
+.kkdoc .step-card,.pubdoc .step-card{margin-bottom:1.5mm;padding:1.5mm;gap:2mm}
 .kkdoc .step-card.st{grid-template-columns:1.75fr 1fr}
 .kkdoc .step-card.st.mr{grid-template-columns:1fr 1.75fr}
-.kkdoc .ftr{margin-top:0;padding-top:1mm}
+.kkdoc .ftr,.pubdoc .ftr{margin-top:0;padding-top:1mm}
 .kk-fill{flex:1;min-height:0;margin-bottom:1.5mm;padding:1.5mm;border:0.5px solid transparent}`;
 
   let html=`<html><head><meta charset="utf-8"><title>${kk?htmlEsc(`工事写真_${header.projectName||""}${(kk.only!==undefined&&kk.only!==null&&points[kk.only])?`_${points[kk.only].name}`:""}${kk.title?`_${kk.title}`:""}`):`出来形_${header.projectName||""}`}</title><style>${css}</style></head><body>`;
@@ -858,7 +859,8 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
       }
     });
     html+=`</div>`;
-  }else
+  }else{
+  html+=`<div class="pubdoc">`;
   points.forEach(pt=>{
     for(let sIdx=0;sIdx<sheetSteps.length;sIdx+=perPage){
       html+=`<div class="step-page"><div class="step-hdr"><span>${pt.name} — ${mode==="status"?"施工状況写真":"出来形管理写真"}</span><span style="font-size:10px;color:#888">${pipeText(pipeType,dia,pipe2)} ${road.label}　${pt.date||""}</span></div>`;
@@ -914,9 +916,11 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
         });
         html+=`</table></div></div>`;
       }
-      html+=`<div class="ftr"><span>有限会社信濃住宅設備</span></div></div>`;
+      // 3枚に満たない最後のページ：空の段で埋めて、写真の大きさをそろえる（v2.2.6）
+      html+=`${`<div class="kk-fill"></div>`.repeat(Math.max(0,perPage-Math.min(perPage,sheetSteps.length-sIdx)))}<div class="ftr"><span>有限会社信濃住宅設備</span></div></div>`;
     }
   });
+  html+=`</div>`;}
 
   html+=`</body></html>`;
   const w=window.open("","_blank");
