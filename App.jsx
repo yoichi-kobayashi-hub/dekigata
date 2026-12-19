@@ -277,7 +277,7 @@ function getOD(p,d){return(p==="DCIP"?OD_DCIP:p==="HPPE"?OD_HPPE:{})[d]||0;}
 function getDias(p){return p==="DCIP"?DIAS_DCIP:p==="HPPE"?DIAS_HPPE:[];}
 function calcH0(p,D,d){const od=getOD(p,d);return p==="HPPE"?D+od+100:D+od;}
 const FM={H:{label:"深さ",minus:30,plus:30},B:{label:"幅",minus:50,plus:null},Ba:{label:"舗装幅",minus:25,plus:null},D:{label:"埋設深",minus:30,plus:30},D2:{label:"埋設深②",minus:30,plus:30},ta:{label:"舗装厚",minus:7,plus:null},t0:{label:"基礎砂",minus:30,plus:30},t1:{label:"保護砂",minus:30,plus:30},t2:{label:"発生土",minus:30,plus:30},t3:{label:"発生土",minus:30,plus:30},t4:{label:"発生土",minus:30,plus:30},t5:{label:"路盤",minus:30,plus:30},t6:{label:"路盤",minus:30,plus:30},t7:{label:"路盤",minus:30,plus:30},A:{label:"弁芯距離",minus:null,plus:25},Hs:{label:"シート",minus:30,plus:30},Dm:{label:"マーカー",minus:30,plus:30}};
-const APP_VERSION="2.2.7";
+const APP_VERSION="2.2.8";
 const PL={DCIP:"DCIP(GX)",HPPE:"HPPE",SHIKIRI:"仕切弁筐"};
 // キーワード判定（URLの ?ky=shinano でも解除。一度解除した端末は記憶）
 function kwOk(v){const t=String(v||"").trim();return t.toLowerCase()==="shinano"||t==="信濃";}
@@ -522,7 +522,7 @@ function redrawStepBoard(img,lines){
 }
 // v2.2.7 写真を撮った日（公共）：撮影情報の日時 → 写真ファイル名の時刻。分からなければ null
 function photoDay(ph){if(!ph)return null;if(ph.exif&&ph.exif.shotAt){const t=Date.parse(ph.exif.shotAt);if(!isNaN(t))return tsDate(t);}const fm=(typeof ph.data==="string")?ph.data.match(/\.(\d{13})\.[0-9a-z]{1,8}\.jpg(?:$|\?)/):null;if(fm)return tsDate(Number(fm[1]));return null;}
-function generatePDF({header,pipeType,roadType,surfaceType,design,points,steps:allSteps,dia,od,D,H0,pipe2,od2,D2,mode,kk}){
+function generatePDF({header,pipeType,roadType,surfaceType,design,points,steps:allSteps,dia,od,D,H0,pipe2,od2,D2,mode,kk,cover}){
   mode=mode||"dekigata";
   const steps=allSteps;
   const sheetSteps=mode==="status"?allSteps:allSteps.filter(st=>!st.photoOnly);
@@ -905,7 +905,18 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
     html+=`</div>`;
   }else{
   html+=`<div class="pubdoc">`;
+  // v2.2.8 測点ごとの表紙（両面印刷用）。表紙は必ず表（奇数ページ）に来るように、前の測点が表のページで終わった時は白紙を1枚はさむ
+  let pubPage=coverPages;   // ここまでのページ数（出来形PDFは検査記録表のページ、施工状況写真PDFは0）
+  const pubTitle=mode==="status"?"施 工 状 況 写 真":"出 来 形 管 理 写 真";
   points.forEach(pt=>{
+    if(cover){
+      if(pubPage%2===1){html+=`<div class="step-page kk-blank"><div class="kk-blank-note">（白紙：両面で刷った時に、次の測点の表紙が表に来るためのページ）</div></div>`;pubPage++;}
+      const ds=[];sheetSteps.forEach(st=>{const a=(pt.photos&&pt.photos[st.id])||[];if(a.length){const d=((pt.dates||{})[st.id])||pt.date||"";if(d)ds.push(d);}});ds.sort();
+      const period=ds.length?(ds[0]===ds[ds.length-1]?ds[0]:`${ds[0]} 〜 ${ds[ds.length-1]}`):"";
+      html+=`<div class="step-page kk-cover pub-cover"><div class="kk-ct">${pubTitle}</div>`;
+      html+=`<table class="kk-ctb"><tr><td class="lbl">工 事 名</td><td>${htmlEsc(header.projectName||"")}</td></tr><tr><td class="lbl">工事箇所</td><td>${htmlEsc(header.location||"")}</td></tr><tr><td class="lbl">測　　点</td><td>${htmlEsc(pt.name||"")}</td></tr><tr><td class="lbl">管　　種</td><td>${htmlEsc(pipeText(pipeType,dia,pipe2))}</td></tr><tr><td class="lbl">撮 影 日</td><td>${htmlEsc(period)}</td></tr></table>`;
+      html+=`<div class="kk-cc">有限会社信濃住宅設備</div></div>`;pubPage++;
+    }
     for(let sIdx=0;sIdx<sheetSteps.length;sIdx+=perPage){
       html+=`<div class="step-page"><div class="step-hdr"><span>${pt.name} — ${mode==="status"?"施工状況写真":"出来形管理写真"}</span><span style="font-size:10px;color:#888">${pipeText(pipeType,dia,pipe2)} ${road.label}　${pt.date||""}</span></div>`;
       for(let i=0;i<perPage&&sIdx+i<sheetSteps.length;i++){
@@ -961,7 +972,7 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
         html+=`</table></div></div>`;
       }
       // 3枚に満たない最後のページ：空の段で埋めて、写真の大きさをそろえる（v2.2.6）
-      html+=`${`<div class="kk-fill"></div>`.repeat(Math.max(0,perPage-Math.min(perPage,sheetSteps.length-sIdx)))}<div class="ftr"><span>有限会社信濃住宅設備</span></div></div>`;
+      html+=`${`<div class="kk-fill"></div>`.repeat(Math.max(0,perPage-Math.min(perPage,sheetSteps.length-sIdx)))}<div class="ftr"><span>有限会社信濃住宅設備</span></div></div>`;pubPage++;
     }
   });
   html+=`</div>`;}
@@ -2743,11 +2754,11 @@ export default function App(){
   const totalPhotos=(pt)=>{if(!pt.photos)return 0;return Object.values(pt.photos).reduce((s,a)=>s+a.length,0);};
 
   const handlePDF=()=>{
-    generatePDF({header,pipeType,roadType,surfaceType,design,points,steps:mergedSteps,dia,od,D,H0,pipe2,od2,D2,mode:"dekigata"});
+    generatePDF({header,pipeType,roadType,surfaceType,design,points,steps:mergedSteps,dia,od,D,H0,pipe2,od2,D2,mode:"dekigata",cover:header.pdfCover!==false});
     setToast("出来形PDF出力");setTimeout(()=>setToast(""),3000);
   };
   const handleStatusPDF=()=>{
-    generatePDF({header,pipeType,roadType,surfaceType,design,points,steps:mergedSteps,dia,od,D,H0,pipe2,od2,D2,mode:"status"});
+    generatePDF({header,pipeType,roadType,surfaceType,design,points,steps:mergedSteps,dia,od,D,H0,pipe2,od2,D2,mode:"status",cover:header.pdfCover!==false});
     setToast("施工状況写真PDF出力");setTimeout(()=>setToast(""),3000);
   };
 
@@ -3415,6 +3426,7 @@ export default function App(){
       <button style={{...S.exp,background:"#FFF3E0",color:"#E65100",border:"1px solid #FFCC80"}} onClick={()=>setScreen("album")}>📷 着手前及び完成（写真台帳）</button>
       <button style={{...S.exp,background:!hasAnchors&&!isKukaku&&checkItems.length>0&&checkItems.filter(it=>!((checkPhotos[it]||[]).length>0)).length>0?"#FFEBEE":"#F5F5F5",color:!hasAnchors&&!isKukaku&&checkItems.length>0&&checkItems.filter(it=>!((checkPhotos[it]||[]).length>0)).length>0?"#C62828":"#555",border:"1px solid #ddd"}} onClick={()=>setScreen("check")}>{isKukaku?"🗂 撮影リスト（項目・順番を編集）":hasAnchors?"🗂 工程リスト（撮影順を編集）":`✓ 撮影チェックリスト${checkItems.length>0?(()=>{const r=checkItems.filter(it=>!((checkPhotos[it]||[]).length>0)).length;return r>0?`（未撮影 ${r}件）`:"（完了✅）";})():""}`}</button>
       {isKukaku?kkPdfCard:<>
+      <label style={{display:"flex",alignItems:"flex-start",gap:8,fontSize:13,color:"#333",margin:"8px 4px 4px",lineHeight:1.45,cursor:"pointer"}}><input type="checkbox" checked={header.pdfCover!==false} onChange={e=>{const on=e.target.checked;setHeader(h=>({...h,pdfCover:on}));}} style={{width:20,height:20,flexShrink:0,marginTop:1}}/><span>PDFに測点ごとの表紙を付ける<span style={{display:"block",fontSize:11,color:"#777"}}>両面で刷っても表紙が必ず表に来るよう、必要な時は白紙を1枚はさみます</span></span></label>
       <button style={S.exp} onClick={handlePDF}>出来形PDF（検査記録表＋各測点{steps.length}枚・豆図付き）</button>
       <button style={{...S.exp,background:"#E3F2FD",color:"#1565C0",border:"1px solid #90CAF9"}} onClick={handleStatusPDF}>施工状況写真PDF（各測点{mergedSteps.length}枚・黒板欄付き）</button>
       <button style={{...S.exp,background:"#E3F2FD",color:"#1565C0",border:"1px solid #90CAF9"}} onClick={()=>{
