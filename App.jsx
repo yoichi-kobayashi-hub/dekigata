@@ -277,7 +277,7 @@ function getOD(p,d){return(p==="DCIP"?OD_DCIP:p==="HPPE"?OD_HPPE:{})[d]||0;}
 function getDias(p){return p==="DCIP"?DIAS_DCIP:p==="HPPE"?DIAS_HPPE:[];}
 function calcH0(p,D,d){const od=getOD(p,d);return p==="HPPE"?D+od+100:D+od;}
 const FM={H:{label:"深さ",minus:30,plus:30},B:{label:"幅",minus:50,plus:null},Ba:{label:"舗装幅",minus:25,plus:null},D:{label:"埋設深",minus:30,plus:30},D2:{label:"埋設深②",minus:30,plus:30},ta:{label:"舗装厚",minus:7,plus:null},t0:{label:"基礎砂",minus:30,plus:30},t1:{label:"保護砂",minus:30,plus:30},t2:{label:"発生土",minus:30,plus:30},t3:{label:"発生土",minus:30,plus:30},t4:{label:"発生土",minus:30,plus:30},t5:{label:"路盤",minus:30,plus:30},t6:{label:"路盤",minus:30,plus:30},t7:{label:"路盤",minus:30,plus:30},A:{label:"弁芯距離",minus:null,plus:25},Hs:{label:"シート",minus:30,plus:30},Dm:{label:"マーカー",minus:30,plus:30}};
-const APP_VERSION="2.2.6";
+const APP_VERSION="2.2.7";
 const PL={DCIP:"DCIP(GX)",HPPE:"HPPE",SHIKIRI:"仕切弁筐"};
 // キーワード判定（URLの ?ky=shinano でも解除。一度解除した端末は記憶）
 function kwOk(v){const t=String(v||"").trim();return t.toLowerCase()==="shinano"||t==="信濃";}
@@ -478,6 +478,50 @@ function nowTime(){return new Date().toLocaleTimeString("ja-JP",{hour:"2-digit",
 // ═══════════════════════════════════════
 // PDF出力（印刷ベース）
 // ═══════════════════════════════════════
+// v2.2.7 写真を別の項目へ移す時（日付を直す時も）に、元写真（黒板なし）へ黒板を描き直す。
+//   描き方は撮影の時（onPhotoTaken の工程の黒板）と同じ。下の3つのかたまりは onPhotoTaken からそのまま写したもの（変える時は両方）
+function redrawStepBoard(img,lines){
+  const canvas=document.createElement("canvas");
+  canvas.width=img.naturalWidth||img.width;canvas.height=img.naturalHeight||img.height;
+  const ctx=canvas.getContext("2d");
+  ctx.drawImage(img,0,0,canvas.width,canvas.height);
+  const cw=canvas.width,chh=canvas.height;
+  const FF=`"Hiragino Sans","MS Gothic",sans-serif`;
+  const u=Math.min(cw,chh);
+  const bbW=Math.round(Math.min(cw*0.45,Math.max(cw*0.32,u*0.43)));
+  const bbX=Math.round(cw*0.02);
+  const pad=Math.round(bbW*0.04);
+  const minBbH=Math.round(u*0.30),maxBbH=Math.round(chh*0.5);
+  const fitLayout=(mk)=>{let k=1,L=mk(k);for(let it=0;it<6&&L.h>maxBbH;it++){k*=Math.max(0.6,(maxBbH/L.h)*0.98);L=mk(k);}return L;};
+  const kvLayout=(k,lines,autoW)=>{
+    const labelFs=Math.round(u*0.0195*k),valueFs=Math.round(u*0.0235*k),lineH=Math.round(u*0.03*k);
+    let labelW=Math.round(bbW*0.22);
+    if(autoW){ctx.font=`bold ${labelFs}px ${FF}`;const mw=Math.max(0,...lines.map(([lk])=>ctx.measureText(String(lk)).width));labelW=Math.round(Math.min(bbW*0.36,Math.max(bbW*0.22,mw+pad*0.8)));}
+    const valX=bbX+pad+labelW;const maxW=bbX+bbW-pad-valX;
+    ctx.font=`bold ${valueFs}px ${FF}`;
+    const kin=(vl)=>{if(!autoW||vl.length<2)return vl;const o=[...vl];let done=false;const cut=()=>{const all=o[0]+o[1];let best=null;for(let c=2;c<=all.length-3;c++){const ch=all[c],pv=all[c-1];let a=null,b=null;if(ch===" "||ch==="　"){a=all.slice(0,c);b=all.slice(c+1);}else if(/[（(「『【〔]/.test(ch)||/[・、／\/]/.test(pv)){a=all.slice(0,c);b=all.slice(c);}if(a===null)continue;a=a.trim();b=b.trim();if(a.length<2||b.length<3||ctx.measureText(a).width>maxW||ctx.measureText(b).width>maxW)continue;const sc=Math.abs(a.length-b.length);if(!best||sc<best.sc)best={sc,a,b};}if(best){o[0]=best.a;o[1]=best.b;done=true;}};if(o.length===2&&o[1].trim().length<=2&&o[0].length>=6)cut();for(let i=1;i<o.length;i++){if(/^[）」』】〕)\]、。・]/.test(o[i])&&o[i].length<=3&&o[i-1].length>1){o[i]=o[i-1].slice(-1)+o[i];o[i-1]=o[i-1].slice(0,-1);}else if(/[（「『【〔(\[]$/.test(o[i-1])&&o[i-1].length>1){const cand=o[i-1].slice(-1)+o[i];if(ctx.measureText(cand).width<=maxW){o[i]=cand;o[i-1]=o[i-1].slice(0,-1);}}}if(!done&&o.length===2&&o[0].length>=6&&!/^[（(「『【〔\s]/.test(o[1])&&!/([・、／\/\s]|年度|地区|工区|工事|線)$/.test(o[0]))cut();if(o.length===2){const t0=o[0].replace(/\s+$/,""),t1=o[1].replace(/^\s+/,"");if(t0&&t1){o[0]=t0;o[1]=t1;}}return o;};const rows=lines.map(([kk,v])=>({k:kk,vl:kin(breakLines(ctx,String(v),maxW,(kk==="工事名"||kk==="工程"||kk==="管種"||kk==="工種")?2:1))}));
+    const n=rows.reduce((acc,r)=>acc+r.vl.length,0);
+    return{h:pad*2+n*lineH,draw:(top)=>{
+      let ty=top+pad+Math.round(lineH*0.78);
+      rows.forEach(r=>{
+        ctx.font=`bold ${labelFs}px ${FF}`;ctx.fillText(r.k,bbX+pad,ty);
+        ctx.font=`bold ${valueFs}px ${FF}`;
+        r.vl.forEach((ln,i)=>{ctx.fillText(ln,valX,ty);ty+=(i<r.vl.length-1)?Math.round(lineH*0.88):lineH;});
+      });
+    }};
+  };
+  const L=fitLayout(k=>kvLayout(k,lines));
+  const bbH=Math.max(minBbH,Math.min(maxBbH,Math.round(L.h)));
+  const bbY=chh-bbH-Math.round(chh*0.02);
+  ctx.fillStyle="#0a4d2e";ctx.fillRect(bbX,bbY,bbW,bbH);
+  ctx.strokeStyle="#f5f5dc";ctx.lineWidth=Math.max(2,bbW*0.006);
+  ctx.strokeRect(bbX+3,bbY+3,bbW-6,bbH-6);
+  ctx.fillStyle="#f5f5dc";
+  L.draw(bbY,bbH);
+  return canvas.toDataURL("image/jpeg",0.85);
+}
+// v2.2.7 写真を撮った日（公共）：撮影情報の日時 → 写真ファイル名の時刻。分からなければ null
+function photoDay(ph){if(!ph)return null;if(ph.exif&&ph.exif.shotAt){const t=Date.parse(ph.exif.shotAt);if(!isNaN(t))return tsDate(t);}const fm=(typeof ph.data==="string")?ph.data.match(/\.(\d{13})\.[0-9a-z]{1,8}\.jpg(?:$|\?)/):null;if(fm)return tsDate(Number(fm[1]));return null;}
 function generatePDF({header,pipeType,roadType,surfaceType,design,points,steps:allSteps,dia,od,D,H0,pipe2,od2,D2,mode,kk}){
   mode=mode||"dekigata";
   const steps=allSteps;
@@ -1420,6 +1464,7 @@ export default function App(){
   const[bulkCount,setBulkCount]=useState(1);
   const[inited,setInited]=useState(false);
   const[viewPhoto,setViewPhoto]=useState(null);
+  const[phAct,setPhAct]=useState(null);const[phMoveOpen,setPhMoveOpen]=useState(false);const[phBusy,setPhBusy]=useState("");   // v2.2.7 写真の操作（1枚目にする・別の項目へ移す）
   const[camStep,setCamStep]=useState(null);
   const fileRef=useRef(null);
   const[photoStep,setPhotoStep]=useState(null);
@@ -2189,6 +2234,8 @@ export default function App(){
         else setKey(p,r.fld,target);}
       msg=`${chgWhere(r)} を「${fmtVal(target,r.area)}」にしました`;
     }else if(isPh){
+      {const mvT=((stateRef.current||{}).photoTrash||[]).find(x=>x&&x.replacedBy&&((ph.id&&x.id===ph.id)||(photoUrlOf(x)&&photoUrlOf(x)===photoUrlOf(ph))));   // v2.2.7
+        if(mvT){say(mvT.why==="move"?"この写真は別の項目へ移しました（移した先の写真を見てください）":"この写真は黒板を作り直しました（新しい方を見てください）");return;}}
       if(photoPresent(r,ph)){say("その写真は今も入っています");return;}
       d.photoTrash=(d.photoTrash||[]).map(x=>(x&&((ph.id&&x.id===ph.id)||(photoUrlOf(x)&&photoUrlOf(x)===photoUrlOf(ph)))&&trashActive(x))?{...x,restoredAt:new Date().toISOString()}:x);
       const e=r.area==="pt.photos"?{kind:"pt",point:r.pt,step:r.fld}:r.area==="checkPhotos"?{kind:"ck",item:r.fld}:{kind:"al",phase:ph.phase,position:ph.position};
@@ -2308,7 +2355,7 @@ export default function App(){
         </div>
 
         <div style={rcBox}><div style={{fontSize:15,fontWeight:800,marginBottom:6}}>④ ゴミ箱（消した写真）</div>
-          {(()=>{const list=(photoTrash||[]).filter(trashActive).slice().sort((a,b)=>String(b.deletedAt).localeCompare(String(a.deletedAt)));
+          {(()=>{const list=(photoTrash||[]).filter(t=>trashActive(t)&&!t.replacedBy).slice().sort((a,b)=>String(b.deletedAt).localeCompare(String(a.deletedAt)));
             if(!list.length)return(<div style={{fontSize:13,color:"#888"}}>ゴミ箱は空です</div>);
             return list.map(t=>(<div key={trashKeyOf(t)} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 0",borderBottom:"1px solid #eee"}}>
               <img src={t.data} onClick={()=>setViewPhoto(t.data)} style={{width:64,height:48,objectFit:"cover",borderRadius:6,background:"#ddd"}}/>
@@ -2357,6 +2404,7 @@ export default function App(){
     });
   // eslint-disable-next-line
   },[cur,screen,editIdx]);
+  useEffect(()=>{setPhAct(null);setPhMoveOpen(false);},[screen,editIdx]);   // v2.2.7
 
   const autoFieldVal=(k)=>{if(k==="管径"){if(!header.diameter)return"—";return pipe2?`φ${dia}+φ${pipe2.diameter}`:`φ${header.diameter}`;}return"";};
   const renderFields=(spec,get,set,opt)=>(<div style={{marginTop:8,display:"flex",flexDirection:"column",gap:6}}>
@@ -2627,6 +2675,69 @@ export default function App(){
       img.src=ev.target.result;
     };
     reader.readAsDataURL(file);
+  };
+  // v2.2.7 写真の操作：1枚目にする（公共のPDFには各項目の1枚目が載る）／別の項目へ移す（黒板は移した先の項目で、元写真から作り直す）
+  //   移した元の写真はゴミ箱に「移した印（replacedBy）」付きで入れる → どの端末から来ても元の項目に戻らない。ゴミ箱の一覧には出さない
+  //   作り直した写真には記録（log）を付ける：何をしたか・どの項目から・いつ・どの端末で
+  //   項目の日付（黒板の日付）は、その項目の1枚目を撮った日（撮影の時と同じ決まり）
+  const stepOf=(id)=>mergedSteps.find(s=>String(s.id)===String(id))||null;
+  const stepNameOf=(id)=>{const s=stepOf(id);return s?s.name:String(id||"").replace(/^p:/,"");};
+  // 撮影の時の黒板の中身（📷の項目）と同じ並び。日付だけ渡す
+  const shotLines=(step,pt,date)=>{const lines=[];
+    if(header.projectName)lines.push(["工事名",header.projectName]);
+    lines.push(["分類","施工状況"]);
+    lines.push(["測点",pt.name||""]);
+    lines.push(["工程",step.name]);
+    {const spec=stepSpec(step);if(spec)fieldPairs(spec,(k)=>(pt.measured||{})[`${step.id}_f_${k}`],autoFieldVal).forEach(([k,v])=>lines.push([k,v]));}
+    lines.push(["管種",pipeText(pipeType,dia,pipe2)]);
+    lines.push(["日付",date]);
+    lines.push(["会社","(有)信濃住宅設備"]);
+    return lines;};
+  const loadRawImg=async(url)=>{try{const res=await fetch(url,{cache:"no-store"});if(!res.ok)return null;const bl=await res.blob();const ou=URL.createObjectURL(bl);
+    const im=await new Promise(r=>{const i=new Image();i.onload=()=>r(i);i.onerror=()=>r(null);i.src=ou;});
+    if(!im){URL.revokeObjectURL(ou);return null;}return{im,done:()=>URL.revokeObjectURL(ou)};}catch(e){return null;}};
+  const hasRaw=(ph)=>!!ph&&typeof ph.raw==="string"&&/^https?:/.test(ph.raw);
+  const regenBoard=async(ph,step,pt,date)=>{if(!hasRaw(ph))return null;const r=await loadRawImg(ph.raw);if(!r)return null;try{return redrawStepBoard(r.im,shotLines(step,pt,date));}catch(e){return null;}finally{r.done();}};
+  // 端末の控えに入れる（クラウドに届いたと確認できるまで消さない。撮った写真と同じ扱い）
+  const journalNew=(np,date,pt,sid)=>{jPut({id:np.id,projectId:currentProjId,time:np.time||"",date,data:np.data,url:null,plain:null,rawUrl:np.raw,exif:np.exif||null,createdAt:Date.now(),syncedAt:null,device:deviceLabel(),kind:"pt",point:pt.name,step:String(sid)}).then(ok=>{if(ok&&localWriteFull)setTimeout(()=>{mirrorLocal(currentProjIdRef.current,stateRef.current,null,true);},50);});journalPendingRef.current.add(np.id);};
+  const makeFirst=(sid,ph)=>{setCur(p=>{const a=[...((p.photos||{})[sid]||[])];const i=a.findIndex(x=>samePhoto(x,ph));if(i<=0)return p;const[x]=a.splice(i,1);a.unshift(x);return{...p,photos:{...(p.photos||{}),[sid]:a}};});
+    setPhAct(null);setPhMoveOpen(false);setToast("1枚目にしました（PDFにはこの写真が載ります）");setTimeout(()=>setToast(""),2500);};
+  const movePhoto=async(sid,ph,did)=>{
+    if(phBusy)return;
+    const src=stepOf(sid),dst=stepOf(did);const pt0=cur;
+    if(!src||!dst||!dst.photoOnly||dst.kk||!pt0)return;
+    const srcArr=((pt0.photos||{})[sid])||[];const idx=srcArr.findIndex(x=>samePhoto(x,ph));if(idx<0)return;
+    if(!hasRaw(ph)){alert("この写真は、元写真（黒板なし）がまだクラウドに届いていないので移せません。\n電波の良い所で少し待ってから、もう一度やってください。");return;}
+    const ds0=pt0.dates||{};
+    const dDate=ds0[did]||photoDay(ph)||ds0[sid]||pt0.date||today();
+    // 1枚目を移す時：残りの写真の黒板の日付（＝この項目の日付）が、次に1枚目になる写真の撮影日と違うなら、作り直すか聞く
+    const rest=srcArr.filter(x=>!samePhoto(x,ph));
+    const oldD=ds0[sid]||"";const nD=(idx===0&&rest.length)?photoDay(rest[0]):null;
+    const askDate=!!(nD&&oldD&&nD!==oldD);
+    if(!window.confirm(`この写真を「${src.name}」から「${dst.name}」へ移します。\n\n・黒板は「${dst.name}」・日付 ${dDate} で作り直します（元写真はそのまま）\n・「${src.name}」からは外れます`))return;
+    const fixDate=askDate&&window.confirm(`「${src.name}」に残る${rest.length}枚は、黒板の日付が ${oldD} です（これから1枚目になる写真は ${nD} に撮影）。\nこの${rest.length}枚の黒板も ${nD} で作り直しますか？`);
+    setPhBusy("黒板を作り直しています…");
+    try{
+      const nd=await regenBoard(ph,dst,pt0,dDate);
+      if(!nd){alert("元写真を読み込めなかったので、移せませんでした。\n電波を確かめて、もう一度やってください。");return;}
+      const at=new Date().toISOString(),by=deviceLabel();
+      const np={...ph,id:genUUID(),data:nd,log:[...(Array.isArray(ph.log)?ph.log:[]),{op:"move",from:String(sid),to:String(did),id:ph.id||null,date:dDate,at,by}]};
+      let redo=[];
+      if(fixDate){
+        setPhBusy(`「${src.name}」の黒板を作り直しています…`);
+        for(const x of rest){const d2=await regenBoard(x,src,pt0,nD);if(!d2){redo=null;break;}redo.push({old:x,np:{...x,id:genUUID(),data:d2,log:[...(Array.isArray(x.log)?x.log:[]),{op:"date",from:oldD,to:nD,id:x.id||null,at,by}]}});}
+        if(redo===null){redo=[];alert(`「${src.name}」に残る写真の元写真を読み込めなかったので、日付の作り直しはやめました（移す方は済ませます）。`);}
+      }
+      const newSrcDate=redo.length?nD:null;
+      journalNew(np,dDate,pt0,did);redo.forEach(r=>journalNew(r.np,newSrcDate,pt0,sid));
+      setPhotoTrash(t=>unionTrash(t,[{...trashOf(ph,{kind:"pt",point:pt0.name,step:String(sid)}),replacedBy:np.id,why:"move"},...redo.map(r=>({...trashOf(r.old,{kind:"pt",point:pt0.name,step:String(sid)}),replacedBy:r.np.id,why:"date"}))]));
+      setCur(p=>{if(!p||p.name!==pt0.name)return p;const P={...(p.photos||{})};let a=(P[sid]||[]).filter(x=>!samePhoto(x,ph));redo.forEach(r=>{a=a.map(x=>samePhoto(x,r.old)?r.np:x);});
+        P[sid]=a;P[did]=[...(P[did]||[]).filter(x=>!samePhoto(x,np)),np];
+        const ds={...(p.dates||{})};if(!ds[did])ds[did]=dDate;if(!a.length)delete ds[sid];else if(newSrcDate)ds[sid]=newSrcDate;
+        return{...p,photos:P,dates:ds};});
+      setPhAct(null);setPhMoveOpen(false);
+      setToast(`「${dst.name}」へ移しました${redo.length?`（「${src.name}」の${redo.length}枚の日付も直しました）`:""}`);setTimeout(()=>setToast(""),3000);
+    }finally{setPhBusy("");}
   };
   const delPhoto=(sid,idx)=>{const dph=((cur.photos||{})[sid]||[])[idx];if(dph)toTrash([trashOf(dph,{kind:"pt",point:cur.name,step:String(sid)})]);setCur(p=>{const ph={...p.photos};const a=[...(ph[sid]||[])];a.splice(idx,1);ph[sid]=a;return{...p,photos:ph};});};
   const totalPhotos=(pt)=>{if(!pt.photos)return 0;return Object.values(pt.photos).reduce((s,a)=>s+a.length,0);};
@@ -2962,7 +3073,7 @@ export default function App(){
           {bigCam(done)}
           {done&&(<div style={{display:"flex",gap:6,marginTop:8,flexWrap:"wrap"}}>
             {photos.map((ph,pi)=>(<div key={pi} style={{position:"relative"}}>
-              <img src={ph.data} onClick={()=>setViewPhoto(ph.data)} style={{width:56,height:56,objectFit:"cover",borderRadius:8,border:"1px solid #ddd",cursor:"pointer"}}/>
+              <img src={ph.data} onClick={()=>{if(step.kk)setViewPhoto(ph.data);else{setPhMoveOpen(false);setPhAct({sid:step.id,ph});}}} style={{width:56,height:56,objectFit:"cover",borderRadius:8,border:"1px solid #ddd",cursor:"pointer"}}/>{!step.kk&&pi===0&&photos.length>1&&<span style={{position:"absolute",left:3,bottom:3,background:"rgba(13,71,161,0.9)",color:"#fff",fontSize:9,fontWeight:800,padding:"1px 4px",borderRadius:4,pointerEvents:"none"}}>PDF</span>}
               <button onClick={()=>delPhoto(step.id,pi)} style={{position:"absolute",top:-6,right:-6,width:20,height:20,borderRadius:10,background:"#C62828",color:"#fff",border:"none",fontSize:12,fontWeight:700,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}>×</button></div>))}</div>)}
         </div>);
         return kkHdr?(<Fragment key={step.id}>{kkHdr}{card}</Fragment>):card;
@@ -3044,7 +3155,7 @@ export default function App(){
         {bigCam(photos.length>0)}
         {photos.length>0&&(<div style={{display:"flex",gap:6,marginTop:8,flexWrap:"wrap"}}>
           {photos.map((ph,pi)=>(<div key={pi} style={{position:"relative"}}>
-            <img src={ph.data} onClick={()=>setViewPhoto(ph.data)} style={{width:64,height:64,objectFit:"cover",borderRadius:8,border:"1px solid #ddd",cursor:"pointer"}}/>
+            <img src={ph.data} onClick={()=>{if(step.kk)setViewPhoto(ph.data);else{setPhMoveOpen(false);setPhAct({sid:step.id,ph});}}} style={{width:64,height:64,objectFit:"cover",borderRadius:8,border:"1px solid #ddd",cursor:"pointer"}}/>{!step.kk&&pi===0&&photos.length>1&&<span style={{position:"absolute",left:3,bottom:3,background:"rgba(13,71,161,0.9)",color:"#fff",fontSize:9,fontWeight:800,padding:"1px 4px",borderRadius:4,pointerEvents:"none"}}>PDF</span>}
             <button onClick={()=>delPhoto(step.id,pi)} style={{position:"absolute",top:-6,right:-6,width:20,height:20,borderRadius:10,background:"#C62828",color:"#fff",border:"none",fontSize:12,fontWeight:700,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}>×</button></div>))}</div>)}
       </div>);})}
     {isKukaku&&mergedSteps.length===0&&<div style={{...S.c,fontSize:13,color:"#C62828",fontWeight:700}}>撮る項目がありません。工事情報の画面で区分を入れてください。</div>}
@@ -3052,6 +3163,30 @@ export default function App(){
       return(<div style={{...S.c,background:"#FFF8E1",border:"1px solid #FFCC80",fontSize:12,color:"#8D6E00",lineHeight:1.5}}>この{kkCfg.label}には、リストに無い写真が {n} 枚あります（外した区分・項目の写真、または古い版のアプリで撮った写真）。区分や項目を戻すと出てきます。写真は消えていません。</div>);})()}
     <button style={S.pri} onClick={savePoint}>✓ 一覧に戻る（入力・写真は自動保存済み）</button>
     {shotPreview}
+    {phAct&&(()=>{const st=stepOf(phAct.sid);const arr=((cur.photos||{})[phAct.sid])||[];const pi=arr.findIndex(x=>samePhoto(x,phAct.ph));const ph=pi>=0?arr[pi]:null;if(!st||!ph)return null;
+      const canMove=!!st.photoOnly&&!st.kk;const dests=canMove?mergedSteps.filter(s=>s.photoOnly&&!s.kk&&String(s.id)!==String(st.id)):[];
+      const sa=ph.exif&&ph.exif.shotAt;const when=sa?fmtJst(sa):(ph.time||"");
+      const mv=(Array.isArray(ph.log)?ph.log:[]).filter(l=>l&&l.op==="move").slice(-1)[0];
+      const close=()=>{if(phBusy)return;setPhAct(null);setPhMoveOpen(false);};
+      const bS={display:"block",width:"100%",padding:"11px 10px",marginTop:8,borderRadius:10,border:"1px solid #90CAF9",background:"#E3F2FD",color:"#0D47A1",fontSize:15,fontWeight:700,cursor:"pointer",textAlign:"left",boxSizing:"border-box",fontFamily:"inherit"};
+      const sub={display:"block",fontSize:12,fontWeight:500,color:"#1565C0",marginTop:2};
+      return createPortal(<div data-ph-sheet="1" onClick={close} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.88)",zIndex:9999,display:"flex",flexDirection:"column",WebkitTextSizeAdjust:"100%",fontFamily:'"Helvetica Neue","Hiragino Sans",sans-serif',padding:"calc(10px + env(safe-area-inset-top,0px)) 12px calc(12px + env(safe-area-inset-bottom,0px))",boxSizing:"border-box"}}>
+        <div style={{flex:"1 1 auto",minHeight:0,display:"flex",alignItems:"center",justifyContent:"center"}}><img src={ph.data} alt="" style={{maxWidth:"100%",maxHeight:"100%",objectFit:"contain",borderRadius:10}}/></div>
+        <div onClick={e=>e.stopPropagation()} style={{flex:"0 0 auto",maxHeight:phMoveOpen?"62vh":"44vh",overflowY:"auto",WebkitOverflowScrolling:"touch",background:"#fff",borderRadius:12,padding:"12px 14px",marginTop:10}}>
+          <div style={{fontSize:14,fontWeight:800}}>{cur.name}　{st.photoOnly?st.name:`${st.id}. ${st.name}`}{arr.length>1?`　${pi+1}枚目／${arr.length}枚`:""}</div>
+          <div style={{fontSize:12,color:"#666",marginTop:2,lineHeight:1.5}}>撮影 {when}{pi===0&&arr.length>1?"　★PDFにはこの写真が載ります":""}{mv?`　（「${stepNameOf(mv.from)}」から移した写真）`:""}</div>
+          {phBusy?(<div style={{fontSize:15,fontWeight:700,color:"#1565C0",padding:"14px 0"}}>{phBusy}</div>):(<>
+            {pi>0&&<button style={bS} onClick={()=>makeFirst(st.id,ph)}>この写真を1枚目にする<span style={sub}>PDFには各項目の1枚目が載ります</span></button>}
+            {canMove&&!phMoveOpen&&<button style={bS} onClick={()=>setPhMoveOpen(true)}>別の項目へ移す<span style={sub}>黒板は移した先の項目で作り直します（元写真から）</span></button>}
+            {canMove&&phMoveOpen&&(<div style={{marginTop:10}}>
+              <div style={{fontSize:13,fontWeight:700,color:"#333"}}>どの項目へ移しますか</div>
+              {dests.map(d=>{const n=(((cur.photos||{})[d.id])||[]).length;return(<button key={d.id} onClick={()=>movePhoto(st.id,ph,d.id)} style={{...bS,display:"flex",alignItems:"center",gap:8,background:"#fff",border:"1px solid #ddd",color:"#222",marginTop:6}}><span style={{flex:1}}>{d.name}</span><span style={{fontSize:12,color:n?"#2E7D32":"#999",fontWeight:600}}>{n?`${n}枚`:"未撮影"}</span></button>);})}
+              {dests.length===0&&<div style={{fontSize:12,color:"#888",marginTop:4}}>移せる項目がありません（工程リストで項目を足してください）</div>}
+            </div>)}
+            <button style={{...bS,background:"#f5f5f5",border:"1px solid #ddd",color:"#555",textAlign:"center"}} onClick={close}>閉じる</button>
+          </>)}
+        </div>
+      </div>,document.body);})()}
     {viewPhoto&&(<div onClick={()=>setViewPhoto(null)} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.85)",zIndex:9999,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
       <img src={viewPhoto} style={{maxWidth:"100%",maxHeight:"90vh",borderRadius:12}}/></div>)}
   </div>);}
