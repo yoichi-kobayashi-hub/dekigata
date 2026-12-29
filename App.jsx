@@ -446,6 +446,80 @@ function valveKinds(rows){const by=new Map();(rows||[]).forEach(r=>{const m=by.g
 // 弁の出来形だけ（埋めたあとの工事に足す時）：条件・検測・すり付け。設置・組立の写真（埋める前）は入れない
 const VALVE_LINES=PUB_LINES.filter(x=>{const p=pubLine(x);return!!p&&p.g==="弁"&&/^[#＃]共通|検測|すり付け/.test(p.item);});
 const pubHidden=(pt)=>!!(pt&&pt.measured&&String(pt.measured["k:_off"]||"")==="1");
+// ═══ 撮影ツリー（v2.8.0）═══
+// 2026-12-28（案1）：大分類6つの下に、撮る物を枝で並べる。並べ方だけの話で、写真の入れ物（測点・箇所・1枚ずつ）と提出PDFの見出し（仕様書の順）は変えない。
+// t：pre 着手前／comp 完成／pts 測点／deki 測点の検査記録表。g＝箇所の種類（s＝そのうち、この枝に並べる項目）。m＝1枚ずつの写真のうち、この枝に並べる項目
+const TREE_CATS=[
+  {id:"a",n:"着手前及び完成写真",ink:"#A83A00",bg:"#FFF1E6"},
+  {id:"b",n:"施工状況写真",ink:"#0D56A6",bg:"#E7F1FC"},
+  {id:"c",n:"品質管理写真",ink:"#66309B",bg:"#F3EBFB"},
+  {id:"d",n:"出来形管理写真",ink:"#1E6B2B",bg:"#E8F5E9"},
+  {id:"e",n:"安全管理写真",ink:"#7A5200",bg:"#FFF6D9"},
+  {id:"f",n:"その他",ink:"#43545F",bg:"#EDF1F4"},
+];
+const kindIs=(...l)=>(x)=>l.includes(x.kind);
+const valveDeki=(x)=>/検測|すり付/.test(x.title||x.name);
+const TREE_BR=[
+  {id:"pre",c:"a",n:"着手前（各測点）",t:"pre"},
+  {id:"comp",c:"a",n:"完成（各測点）",t:"comp"},
+  {id:"pts",c:"b",n:"各測点",t:"pts",tag:"出来形も自動"},
+  {id:"kyusui",c:"b",n:"給水管",g:"給水管"},
+  {id:"fudan",c:"b",n:"不断水分岐",g:"不断水"},
+  {id:"ikei",c:"b",n:"異形管部の配管全景",m:kindIs("異形管")},
+  {id:"renraku",c:"b",n:"連絡（既設管）",m:kindIs("既設管連絡")},
+  {id:"pin",c:"b",n:"マーカー",m:kindIs("マーカーピン")},
+  {id:"oudan",c:"b",n:"横断部（河川・水路）",g:"横断部"},
+  {id:"ben",c:"b",n:"弁の設置",g:"弁",s:(x)=>!valveDeki(x)},
+  {id:"kasetsu",c:"b",n:"仮設・施工中の全景",m:kindIs("仮設","施工中","図面との不一致")},
+  {id:"tsugite",c:"c",n:"接合",g:"継手",m:kindIs("メカニカル継手")},
+  {id:"zairyo",c:"c",n:"使用材料・切管",m:kindIs("材料検査","使用材料","切管")},
+  {id:"suiatsu",c:"c",n:"水圧試験（本管）",g:"水圧試験"},
+  {id:"ondo",c:"c",n:"舗装温度",m:kindIs("アスファルト合材")},
+  {id:"shiken",c:"c",n:"ほかの試験",m:kindIs("試験")},
+  {id:"kiroku",c:"d",n:"測点の検査記録表",t:"deki",tag:"自動"},
+  {id:"hyokan",c:"d",n:"表函（弁芯のズレ・高さ）",g:"弁",s:valveDeki},
+  {id:"bougo",c:"d",n:"防護コンクリート",m:kindIs("防護コンクリート")},
+  {id:"kanban",c:"e",n:"看板・標識",m:kindIs("標識類")},
+  {id:"hoan",c:"e",n:"保安施設",m:kindIs("保安施設")},
+  {id:"kyoiku",c:"e",n:"安全教育・訓練",m:kindIs("安全教育・訓練")},
+  {id:"anzen",c:"e",n:"誘導員・掲示板・過積載",m:kindIs("交通誘導員","掲示板","過積載防止")},
+  {id:"jiyu",c:"f",n:"自由記入（急ぎの時）",m:(x)=>!!x.free},
+  {id:"kikai",c:"f",n:"使用機械",m:kindIs("使用機械")},
+  {id:"zando",c:"f",n:"残土・廃棄物",m:kindIs("残土","廃棄物")},
+  {id:"shikutsu",c:"f",n:"試掘・既設管・他埋設管",m:kindIs("試掘","既設管","他埋設管")},
+  {id:"hoka",c:"f",n:"現状・環境・創意工夫など",m:kindIs("着工前の現状","現場の環境","創意工夫・社会性","事故・災害・補償")},
+];
+const TREE_CATOF={"切管":"c","材料検査":"c","品質・舗装温度":"c","異形管・連絡・マーカー":"b","仮設":"b","安全管理":"e"};   // 自分で足した項目の行き先（ここに無い区分は「その他」）
+// gs＝この工事で使う種類。返す枝：{id,c,n,t,tag,grp（箇所の種類）,steps（箇所の項目）,many（1枚ずつの項目）}。リストの項目は、必ずどれか1つの枝に入る
+function treeBranches(gs,pipe){
+  const l=gs||[],M=l.find(g=>g.many)||null;let left=M?pubSteps(M):[];const out=[];
+  TREE_BR.forEach(b=>{
+    if(b.t){out.push({...b,grp:null,steps:[],many:[]});return;}
+    const g=b.g?l.find(x=>x.n===b.g)||null:null;const steps=g?pubSteps(g).filter(x=>!b.s||b.s(x)):[];const many=b.m?left.filter(b.m):[];
+    if(many.length)left=left.filter(x=>!many.includes(x));
+    if(steps.length||many.length)out.push({...b,grp:steps.length?g:null,steps,many});
+  });
+  l.filter(g=>!g.many&&!TREE_BR.some(b=>b.g===g.n)).forEach(g=>{const steps=pubSteps(g);if(steps.length)out.push({id:"g:"+g.n,c:"f",n:g.t,g:g.n,grp:g,steps,many:[]});});
+  left.forEach(x=>{const k=x.kind||x.title||x.name,id=`k:${x.cat||""}/${k}`;let b=out.find(y=>y.id===id);if(!b){b={id,c:TREE_CATOF[x.cat]||"f",n:k,grp:null,steps:[],many:[]};out.push(b);}b.many.push(x);});
+  const ts=out.find(b=>b.id==="tsugite");if(ts)ts.n=`接合（${[ts.grp?(pipe==="HPPE"?"EF継手":"GX・NS"):"",ts.many.length?"K形":""].filter(Boolean).join("・")}）`;
+  return TREE_CATS.map(c=>({...c,br:out.filter(b=>b.c===c.id)})).filter(c=>c.br.length);
+}
+const stPhotos=(pt,st)=>{const a=((pt&&pt.photos)||{})[st.id];return Array.isArray(a)?a:[];};
+// 写真だけの項目は写真、出来形の項目は数字と写真がそろって done
+function stDone(pt,st){const ph=stPhotos(pt,st).length>0;if(st.photoOnly)return ph?"done":"none";const m=(pt&&pt.measured)||{};const filled=st.inputs.length>0&&st.inputs.every(f=>{const v=m[`${st.id}_${f}`];return v!==undefined&&v!=="";});return filled&&ph?"done":filled||ph?"partial":"none";}
+const stWait=(pt,st)=>{const d=stDone(pt,st);return d!=="done"&&!(st.opt&&d==="none");};
+// 次に撮る項目：from（さっき撮った項目。無ければ、写真のあるいちばん後ろの項目）より後ろの、まだの最初。後ろに無ければ、飛ばした物の最初
+function nextStep(pt,l,from){let at=from?l.findIndex(x=>String(x.id)===String(from)):-1;if(at<0)l.forEach((x,i)=>{if(stPhotos(pt,x).length)at=i;});return l.slice(at+1).find(x=>stWait(pt,x))||l.find(x=>stWait(pt,x))||null;}
+// 1つの測点・箇所の進み：n＝撮る物の数（必要な時だけの物は数えない）、d＝済んだ数
+function progOf(pt,l){const a=l.filter(x=>!x.free),b=a.filter(x=>!x.opt),w=b.length?b:a;const d=w.filter(x=>stDone(pt,x)==="done").length;return{n:w.length,d,any:a.some(x=>stDone(pt,x)!=="none"),done:w.length>0&&d>=w.length};}
+// 継手の表に並べられるか（毎回撮る項目が6つまで。自分で項目を増やして入り切らない時は、ほかの箇所と同じ並びにする）
+const gridFit=(l)=>{const n=l.filter(x=>!x.opt&&!x.free).length;return n>0&&n<=6;};
+// 継手の表の列の見出し（①クランプ固定・接続状況 → ①クランプ）
+function gridHead(st){const m=String(st.title||st.name).match(/^([①-⑳]?)([\s\S]*)$/),r=m[2];const w=[["クランプ","クランプ"],["隆起","隆起"],["冷却","冷却"],["スリーブ","スリーブ"],["ゴム輪","間隔b"],["白線の間隔","間隔a"],["ライナ","ライナ"],["メタル","メタル"]].find(x=>r.includes(x[0]));return m[1]+(w?w[1]:r.replace(/[（(].*$/,"").slice(0,4));}
+const IcCam=({c,s})=>(<svg width={s||20} height={s||20} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.1" strokeLinejoin="round" aria-hidden="true" style={{flexShrink:0}}><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.6"/></svg>);
+const IcOk=({c,s})=>(<svg width={s||20} height={s||20} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{flexShrink:0}}><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>);
+const IcChev=({c,o,s})=>(<svg width={s||15} height={s||15} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{flexShrink:0}}><path d={o?"M5 9l7 7 7-7":"M9 5l7 7-7 7"}/></svg>);
+const IcDir=({c,s})=>(<svg width={s||20} height={s||20} viewBox="0 0 24 24" fill={c} aria-hidden="true" style={{flexShrink:0}}><path d="M2 6.5A1.5 1.5 0 0 1 3.5 5H9l2 2.4h9.5A1.500 1.500 0 0 1 22 8.900V18.500A1.500 1.500 0 0 1 20.500 20h-17A1.500 1.500 0 0 1 2 18.500z"/></svg>);
 // 測点の工程（仕様書 8.2.1-6(2) イの並び）。管種・道路・路面で変わる
 function pubBase(pipe,road,surface){
   const hp=pipe==="HPPE",as=surface!=="gravel",kd=road==="kendou";const c="①②③④";const L=[];
@@ -754,7 +828,7 @@ function getOD(p,d){return(p==="DCIP"?OD_DCIP:p==="HPPE"?OD_HPPE:{})[d]||0;}
 function getDias(p){return p==="DCIP"?DIAS_DCIP:p==="HPPE"?DIAS_HPPE:[];}
 function calcH0(p,D,d){const od=getOD(p,d);return p==="HPPE"?D+od+100:D+od;}
 const FM={H:{label:"深さ",minus:30,plus:30},B:{label:"幅",minus:50,plus:null},Ba:{label:"舗装幅",minus:25,plus:null},D:{label:"埋設深",minus:30,plus:30},D2:{label:"埋設深②",minus:30,plus:30},ta:{label:"舗装厚",minus:7,plus:null},t0:{label:"基礎砂",minus:30,plus:30},t1:{label:"保護砂",minus:30,plus:30},t2:{label:"発生土",minus:30,plus:30},t3:{label:"発生土",minus:30,plus:30},t4:{label:"発生土",minus:30,plus:30},t5:{label:"路盤",minus:30,plus:30},t6:{label:"路盤",minus:30,plus:30},t7:{label:"路盤",minus:30,plus:30},A:{label:"弁芯距離",minus:null,plus:25},Hs:{label:"シート",minus:30,plus:30},Dm:{label:"マーカー",minus:30,plus:30}};
-const APP_VERSION="2.7.0";
+const APP_VERSION="2.8.0";
 const PL={DCIP:"DCIP(GX)",HPPE:"HPPE",SHIKIRI:"仕切弁筐"};
 // キーワード判定（URLの ?ky=shinano でも解除。一度解除した端末は記憶）
 function kwOk(v){const t=String(v||"").trim();return t.toLowerCase()==="shinano"||t==="信濃";}
@@ -2196,6 +2270,7 @@ export default function App(){
   const[fontScale,setFontScale]=useState(()=>{try{const v=localStorage.getItem("dekigata_zoom");return v?Number(v):1.15;}catch(e){return 1.15;}});
   const setZoom=(z)=>{setFontScale(z);try{localStorage.setItem("dekigata_zoom",String(z));}catch(e){}};
   const[checkDims,setCheckDims]=useState({});const[kkWithBlank,setKkWithBlank]=useState(false);const[kkPdfPt,setKkPdfPt]=useState(null);const[seals,setSeals]=useState(loadSeals);const[chiefOpen,setChiefOpen]=useState(false);const[kkTab,setKkTab]=useState(null);const[shotAct,setShotAct]=useState(null);const[pubOffOpen,setPubOffOpen]=useState(false);const[planIn,setPlanIn]=useState("");const[planOpen,setPlanOpen]=useState(false);const[planEd,setPlanEd]=useState(false);const[planNew,setPlanNew]=useState({});const[albAdd,setAlbAdd]=useState([]);const[ckG,setCkG]=useState(null);const[newItemCat,setNewItemCat]=useState("");const[manyVals,setManyVals]=useState({});const[freeOpen,setFreeOpen]=useState(false);   // 区画の画面で選んでいる区分のタブ（null＝すべて）
+  const[treeOld,setTreeOld]=useState(()=>{try{return localStorage.getItem("dekigata_list_ui")==="old";}catch(e){return false;}});const[treeSt,setTreeSt]=useState({open:{b:true},todo:false});const[brId,setBrId]=useState(null);const[gridOn,setGridOn]=useState(false);const[gridAll,setGridAll]=useState(false);const[lastShots,setLastShots]=useState([]);const gridAdv=useRef(null),gridBack=useRef(null);   // v2.8.0 撮影ツリー：前の形で見る・開き具合・開いている枝・継手の表・さっき撮った所
   const[photoTrash,setPhotoTrash]=useState([]);
   const[storageWarn,setStorageWarn]=useState(false);storageWarnSetter=setStorageWarn;
   const[restoreOpen,setRestoreOpen]=useState(false);
@@ -2717,6 +2792,10 @@ export default function App(){
   const pubGs=isPub?pubGroups(checkItems,pipeType,dia):[];
   const pubOff=kkOffList(header.pubOff);
   const pubOn=pubGs.filter(g=>!pubOff.includes(g.n));
+  // v2.8.0 撮影ツリーの枝（pubOn は、ここに並べた物から決まる）
+  // eslint-disable-next-line
+  const treeCats=useMemo(()=>isPub?treeBranches(pubOn,pipeType):[],[isPub,checkItems,pipeType,dia,header.pubOff]);
+  const treeBr=(id)=>{if(id)for(const c of treeCats){const b=c.br.find(x=>x.id===id);if(b)return{...b,cat:c};}return null;};
   const curG=(screen==="entry"&&cur&&cur.grp)?(pubGs.find(g=>g.n===cur.grp)||{...pubMeta(cur.grp),items:[],lines:["#箇所"]}):null;
   const curMany=!!(curG&&curG.many);
   const mainPts=(points||[]).filter(p=>!(p&&p.grp));
@@ -2725,6 +2804,7 @@ export default function App(){
   const steps=pipe2?steps0.map(st=>st.inputs.includes("D")?{...st,inputs:[...st.inputs,"D2"]}:st):steps0;
   const fl=(f)=>pipe2&&f==="D"?"D①":f==="D2"?"D②":f;
   const hasAnchors=(checkItems||[]).some(i=>String(i).trim().startsWith("@"));
+  const treeOn=isPub&&!treeOld&&(hasAnchors||pubGs.length>0);   // 公共の工事の一覧は撮影ツリー（前の一覧の形にも戻せる。この端末だけ）
   const kkCfg=kkConfig(curG?curG.lines:checkItems);
   const kkOff=curG?[]:kkOffList(header.kkOff);
   const kkAll=curG?pubSteps(curG):isKukaku?(()=>{const seen=new Map();mergeSteps([],checkItems).forEach(x=>{if(x.id===FREE_ID)return;const e=seen.get(x.id);if(!e)seen.set(x.id,{...x,kk:true});else if(x.spec){const cs=e.spec||[];e.spec=[...cs,...x.spec.filter(f=>!cs.some(y=>y.k===f.k))];}});return[...seen.values()];})():[];
@@ -3113,12 +3193,21 @@ export default function App(){
       {viewPhoto&&(<div onClick={()=>setViewPhoto(null)} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.85)",zIndex:10002,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}><img src={viewPhoto} style={{maxWidth:"100%",maxHeight:"90vh",borderRadius:12}}/></div>)}
       {toast&&<div style={{...S.to,zIndex:10003}}>{toast}</div>}
     </div>,document.body):null;
-  const editPoint=(i)=>{const p=JSON.parse(JSON.stringify(points[i]));if(!p.photos)p.photos={};setCur(p);setEditIdx(i);setScreen("entry");};
+  const editPoint=(i,br)=>{const p=JSON.parse(JSON.stringify(points[i]));if(!p.photos)p.photos={};setCur(p);setEditIdx(i);setScreen("entry");setBrId(br||null);setGridOn(false);};
   // v2.4.0 公共の「測点のほかの写真」：箇所の一覧（i＝points の番号）・足して開く・1枚ずつの写真を開く
   const pubRecs=(g)=>(points||[]).map((p,i)=>({p,i})).filter(x=>x.p&&x.p.grp===g.n&&!pubHidden(x.p));
-  const openRec=(rec)=>{const i=(points||[]).length;setPoints(p=>[...p,rec]);setCur(JSON.parse(JSON.stringify(rec)));setEditIdx(i);setScreen("entry");};
-  const pubAdd=(g)=>{setKkTab(null);openRec(newPoint(points,{name:pubNextName(points,g),grp:g.n}));};
+  const openRec=(rec,br)=>{const i=(points||[]).length;setPoints(p=>[...p,rec]);setCur(JSON.parse(JSON.stringify(rec)));setEditIdx(i);setScreen("entry");setBrId(br||null);setGridOn(false);};
+  const pubAdd=(g,br)=>{setKkTab(null);openRec(newPoint(points,{name:pubNextName(points,g),grp:g.n}),br);};
   const openMany=(cat)=>{setKkTab(cat||null);const i=(points||[]).findIndex(p=>p&&p.grp==="随時");if(i>=0)editPoint(i);else openRec(newPoint(points,{name:PUB_MANY_NAME,grp:"随時"}));setTimeout(()=>window.scrollTo({top:0}),0);};
+  // v2.8.0 ツリーの枝を開く：1枚ずつの写真は、その枝の項目だけを並べる
+  const openBr=(id)=>{setKkTab(null);const i=(points||[]).findIndex(p=>p&&p.grp==="随時");if(i>=0)editPoint(i,id);else openRec(newPoint(points,{name:PUB_MANY_NAME,grp:"随時"}),id);setTimeout(()=>window.scrollTo({top:0}),0);};
+  // 継手の表。次の番号の継手は、写真か管番号が入った時にはじめて工事に足す（表を開いただけでは増えない）
+  const jointG=()=>pubOn.find(x=>x.n==="継手")||null;
+  const jointNew=()=>{const g=jointG();if(!g)return;setCur(JSON.parse(JSON.stringify(newPoint(points,{name:pubNextName(points,g),grp:"継手"}))));setEditIdx((points||[]).length);setScreen("entry");setBrId("tsugite");setGridOn(true);};
+  const jointPick=(i)=>{editPoint(i,"tsugite");setGridOn(true);};
+  const openGrid=(uid)=>{const g=jointG();if(!g)return;setKkTab(null);setGridAll(false);const sts=pubSteps(g),rs=pubRecs(g),yet=(x)=>!progOf(x.p,sts).done,pl=planOf.get("g:継手")||0;
+    if(!gridFit(sts)){const q=(uid&&rs.find(x=>x.p.uid===uid))||rs.find(yet);if(q)editPoint(q.i,"tsugite");else pubAdd(g,"tsugite");return;}
+    const r=(uid&&rs.find(x=>x.p.uid===uid))||rs.find(x=>lastShots.some(y=>y.u===x.p.uid)&&yet(x))||rs.find(yet)||(pl&&rs.length>=pl?rs[rs.length-1]:null);if(r)jointPick(r.i);else jointNew();};
   // v2.5.0 書き戻す所は番号（uid）で決める（ほかの端末の分を取り込んで並びが変わっても、別の物に上書きしない）。名前を消して打ち直している間は、前の名前のまま残す
   const putCur=(p,c)=>{const i=idxByUid(p,editIdx,c.uid);if(i<0)return hasPtData(c)?[...p,{...c}]:p;const nx=nameKey(c)?c:{...c,name:p[i].name};if(JSON.stringify(p[i])===JSON.stringify(nx))return p;const n=[...p];n[i]={...nx};return n;};
   const savePoint=()=>{if(editIdx!==null)setPoints(p=>putCur(p,cur));setScreen("list");};
@@ -3142,12 +3231,22 @@ export default function App(){
   const listY=useRef(0),scrWas=useRef(screen);
   useLayoutEffect(()=>{const a=scrWas.current;scrWas.current=screen;if(a===screen)return;const sub=["entry","album","check","qty","plan"];
     if(a==="list"&&sub.includes(screen))window.scrollTo(0,0);else if(screen==="list"&&sub.includes(a))window.scrollTo(0,listY.current);},[screen]);
-  useEffect(()=>{setPhAct(null);setPhMoveOpen(false);setShotAct(null);setFreeOpen(false);},[screen,editIdx]);   // v2.2.7
+  useEffect(()=>{setPhAct(null);setPhMoveOpen(false);setShotAct(a=>a&&a.uid&&screen==="entry"&&cur&&a.uid===cur.uid?a:null);setFreeOpen(false);},[screen,editIdx]);   // v2.2.7
   useEffect(()=>{if(screen!=="plan"){setPlanIn("");setPlanOpen(false);setPlanEd(false);setPlanNew({});}if(screen!=="album")setAlbAdd([]);},[screen]);
 
   const manyKey=currentProjId?`dekigata_many_${currentProjId}`:null;const manyFor=useRef(null);
   useEffect(()=>{let v={};try{v=manyKey?(JSON.parse(sessionStorage.getItem(manyKey)||"{}")||{}):{};}catch(e){}manyFor.current=manyKey;setManyVals(v);},[manyKey]);
   useEffect(()=>{if(!manyKey||manyFor.current!==manyKey)return;try{if(Object.keys(manyVals||{}).length)sessionStorage.setItem(manyKey,JSON.stringify(manyVals));else sessionStorage.removeItem(manyKey);}catch(e){}},[manyVals,manyKey]);
+  // v2.8.0 ツリーの開き具合・「まだの物だけ」・さっき撮った所。この端末にだけ覚える（工事のデータは変えない）
+  const treeKey=currentProjId?`dekigata_tree_${currentProjId}`:null,lastKey=currentProjId?`dekigata_last_${currentProjId}`:null;
+  const lsGet=(k)=>{try{return k?JSON.parse(localStorage.getItem(k)||"null"):null;}catch(e){return null;}},lsPut=(k,v)=>{try{if(k)localStorage.setItem(k,JSON.stringify(v));}catch(e){}};
+  useEffect(()=>{const s=lsGet(treeKey),l=lsGet(lastKey);setTreeSt({open:s&&s.open&&typeof s.open==="object"?s.open:{b:true},todo:!!(s&&s.todo)});setLastShots(Array.isArray(l)?l.filter(x=>x&&x.k):[]);setBrId(null);setGridOn(false);setGridAll(false);
+  // eslint-disable-next-line
+  },[treeKey]);
+  const putTree=(n)=>{setTreeSt(n);lsPut(treeKey,n);};
+  const flipTree=(id)=>putTree({...treeSt,open:{...treeSt.open,[id]:!treeSt.open[id]}});
+  const noteShot=(o)=>{const n=[{...o,at:Date.now()},...lastShots.filter(x=>x.f!==o.f)].slice(0,5);setLastShots(n);lsPut(lastKey,n);};   // f＝流れ（"" 測点と着手前・竣工／箇所の種類）。新しい順
+  const setListUi=(old)=>{setTreeOld(old);try{if(old)localStorage.setItem("dekigata_list_ui","old");else localStorage.removeItem("dekigata_list_ui");}catch(e){}window.scrollTo({top:0});};
   const autoFieldVal=(k)=>{if(k==="管径"){if(!header.diameter)return"—";return pipe2?`φ${dia}+φ${pipe2.diameter}`:`φ${header.diameter}`;}
     if(k==="管種")return pipeText(pipeType,dia,pipe2);if(k==="冷却時間")return HPPE_COOL[dia]?`${HPPE_COOL[dia]}分以上`:"規定の時間";return"";};   // v2.4.0
   // 文字の欄で、この工事で前に入れた言葉（新しい順・6つまで）。番号の欄には出さない（前の番号を押し間違えないように）
@@ -3169,7 +3268,7 @@ export default function App(){
   // 自由記入の選ぶ言葉：工種＝よく使う物（区画・箇所ではそのリストの区分。区分を選ぶと、その区分のPDFにも入る）、場所＝測点の名前
   const specOf=(st)=>{const sp=stepSpec(st);if(!st||!st.free||!sp)return sp;const kinds=curMany?FREE_KINDS:[...new Set(mergedSteps.map(x=>x.cat).filter(Boolean))];const names=curMany?mainPts.map(p=>p.name).filter(Boolean):[];
     return sp.map(f=>f.k==="工種"&&kinds.length?{...f,o:kinds}:f.k==="場所"&&names.length?{...f,o:names}:f);};
-  const openFree=(place)=>{if(place)setManyVal(FREE_STEP,"場所",place,PUB_MANY_NAME);openMany("その他");};
+  const openFree=(place)=>{if(place)setManyVal(FREE_STEP,"場所",place,PUB_MANY_NAME);if(treeOn)openBr("jiyu");else openMany("その他");};
   const freeBar=(o)=>(<button data-free={o.kind} onClick={o.onClick} style={{display:"flex",alignItems:"center",gap:8,width:"100%",boxSizing:"border-box",padding:"10px 12px",marginBottom:10,borderRadius:12,border:"1.5px solid #1565C0",background:"#E3F2FD",color:"#0D47A1",fontSize:15,fontWeight:700,cursor:"pointer",textAlign:"left",fontFamily:"inherit"}}>
     <span style={{flex:1,minWidth:0,lineHeight:1.35}}>✏️ 自由記入で撮る<span style={{fontSize:12,fontWeight:500,marginLeft:4}}>（急ぎ・その他）</span>{o.blank>0&&<span data-free-blank="1" style={{display:"block",fontSize:12,color:"#E65100"}}>⚠ 内容がまだの写真 {o.blank}枚（タップして書く）</span>}</span>
     {o.n>0&&<span style={{fontSize:13,flexShrink:0}}>{o.n}枚</span>}{o.mark&&<span style={{fontSize:12,flexShrink:0}}>{o.mark}</span>}</button>);
@@ -3217,8 +3316,9 @@ export default function App(){
     // 端末の保存がいっぱいの時は、控えへの保存が終わってから端末保存をやり直す（写真は控え参照に置き換わる）
     const afterJ=(ok)=>{if(ok&&localWriteFull)setTimeout(()=>{mirrorLocal(currentProjIdRef.current,stateRef.current,null,true);},50);};
     if(t.kind==="check"){jPut({...jb,kind:"ck",item:t.checkTarget,note:t.note||""}).then(afterJ);setCheckPhotos(p=>({...p,[t.checkTarget]:[...(p[t.checkTarget]||[]),{...rec,note:t.note}]}));}
-    else if(t.kind==="album"){const al={phase:t.album.phase,position:t.album.position,...(t.album.pu?{pu:t.album.pu}:{})};jPut({...jb,kind:"al",...al,...(rec.bd?{bd:rec.bd}:{})}).then(afterJ);setAlbumPhotos(p=>[...p,{...rec,...al}]);}
+    else if(t.kind==="album"){const al={phase:t.album.phase,position:t.album.position,...(t.album.pu?{pu:t.album.pu}:{})};jPut({...jb,kind:"al",...al,...(rec.bd?{bd:rec.bd}:{})}).then(afterJ);setAlbumPhotos(p=>[...p,{...rec,...al}]);if(al.pu)noteShot({f:"",k:"al",ph:al.phase,u:al.pu});}
     else{const sid=t.photoStep;jPut({...jb,kind:"pt",point:nameKey(cur)||((nameWas.current&&nameWas.current.uid===cur.uid&&nameWas.current.name)||""),puid:cur.uid||null,...(rec.bd?{bd:rec.bd}:{}),step:String(sid),...(cur.grp?{grp:cur.grp}:{}),...(Array.isArray(t.kv)?{kv:t.kv}:{})}).then(afterJ);setCur(p=>{const ph={...(p.photos||{})};ph[sid]=[...(ph[sid]||[]),rec];const ds={...(p.dates||{})};if(t.date)ds[sid]=t.date;else if(!ds[sid])ds[sid]=today();return{...p,photos:ph,dates:ds,date:p.date||today()};});
+      if(isPub&&cur.grp!=="随時"&&sid!==FREE_ID)noteShot({f:cur.grp||"",k:"pt",u:cur.uid,s:String(sid)});if(gridOn)gridAdv.current=cur.uid;
       if(t.many)setManyVals(p=>{const n={};Object.keys(p||{}).forEach(k=>{if(!k.startsWith(`${sid}_f_`))n[k]=p[k];});return n;});}
   };
   // 写真を消す＝ゴミ箱へ（あとで戻せる。削除は全端末に伝わる）
@@ -3468,7 +3568,7 @@ export default function App(){
   // 端末の控えに入れる（クラウドに届いたと確認できるまで消さない。撮った写真と同じ扱い）
   const journalNew=(np,date,pt,sid,pl)=>{jPut({id:np.id,projectId:currentProjId,time:np.time||"",date,data:np.data,url:null,plain:pl||null,rawUrl:pl?null:np.raw,exif:np.exif||null,createdAt:Date.now(),syncedAt:null,device:deviceLabel(),...(pt?{kind:"pt",point:pt.name,puid:pt.uid||null,step:String(sid),...(pt.grp?{grp:pt.grp}:{})}:{kind:"al",phase:np.phase,position:np.position,...(np.pu?{pu:np.pu}:{})}),...(Array.isArray(np.bd)?{bd:np.bd}:{}),...(Array.isArray(np.kv)?{kv:np.kv}:{})}).then(ok=>{if(ok&&localWriteFull)setTimeout(()=>{mirrorLocal(currentProjIdRef.current,stateRef.current,null,true);},50);});journalPendingRef.current.add(np.id);};
   // v2.4.0 箇所・1枚ずつの写真：タップで大きく見る。数字や文字を打ち間違えた時は、元写真（黒板なし）から黒板を作り直せる
-  const openShot=(sid,ph)=>{const st=stepOf(sid);const vals={};if(st&&st.many)(Array.isArray(ph.kv)?ph.kv:[]).forEach(([k,v])=>{const f=(stepSpec(st)||[]).find(x=>x.k===k);const t=String(v);vals[k]=(f&&f.t==="num"&&f.u&&t.endsWith(f.u))?t.slice(0,-f.u.length):t;});setShotAct({sid,ph,vals,edit:!!(st&&st.many&&!(Array.isArray(ph.kv)&&ph.kv.length)&&(stepSpec(st)||[]).some(f=>f.t==="num"||f.t==="text"||f.t==="choice"))});};
+  const openShot=(sid,ph,uid)=>{const st=stepOf(sid);const vals={};if(st&&st.many)(Array.isArray(ph.kv)?ph.kv:[]).forEach(([k,v])=>{const f=(stepSpec(st)||[]).find(x=>x.k===k);const t=String(v);vals[k]=(f&&f.t==="num"&&f.u&&t.endsWith(f.u))?t.slice(0,-f.u.length):t;});setShotAct({sid,ph,vals,...(uid?{uid}:{}),edit:!!(st&&st.many&&!(Array.isArray(ph.kv)&&ph.kv.length)&&(stepSpec(st)||[]).some(f=>f.t==="num"||f.t==="text"||f.t==="choice"))});};
   // 元写真（黒板なし）：クラウドにあればそのURL、まだなら端末の控えの中身（撮った直後や電波の無い所でも直せる）。開いている画面の写しに元写真の印が無い時は、測点側の記録と端末の控えも見る
   const rawOfShot=async(ph,at)=>{const pt1=at||cur;const own=(((stateRef.current||{}).points)||[]).find(p=>p&&pt1&&p.uid===pt1.uid);const l=[ph,...Object.values((own&&own.photos)||{}).flatMap(x=>Array.isArray(x)?x:[]).filter(x=>samePhoto(x,ph))];
     const h=l.find(hasRaw);if(h)return{src:h.raw,raw:h.raw,plain:null};
@@ -3501,6 +3601,7 @@ export default function App(){
           {shotAct.edit&&st.many&&renderFields(sp,(k)=>(shotAct.vals||{})[k]||"",(k,v)=>setShotAct(a=>a?{...a,vals:{...(a.vals||{}),[k]:v}}:a),{big:true,wide:true,sid:st.id})}
           {shotAct.edit?<button style={{...bS,background:"#1565C0",color:"#fff"}} onClick={fixBoard}>この内容で黒板を作り直す</button>
             :(st.many?sp.length>0:true)&&<button style={bS} onClick={()=>{if(st.many)setShotAct(a=>a?{...a,edit:true}:a);else if(window.confirm("今入っている数字・文字で、この写真の黒板を作り直しますか？\n（元写真から作ります。前の写真はゴミ箱に入ります）"))fixBoard();}}>{st.many?"黒板の数字・文字を直す":"今の数字・文字で黒板を作り直す"}</button>}
+          {gridOn&&!st.many&&<button data-shot-open="1" style={bS} onClick={()=>{const sid=shotAct.sid;gridBack.current=null;setShotAct(null);setGridOn(false);setBrId("tsugite");setTimeout(()=>{const el=document.getElementById(`stepcard-${mergedSteps.findIndex(x=>String(x.id)===String(sid))}`),hd=document.getElementById("entry-sticky");if(el){el.style.scrollMarginTop=`${(hd?hd.offsetHeight:80)+8}px`;el.scrollIntoView({block:"start"});}},80);}}>この継手の画面を開く（撮り直す・消す）</button>}
           <button style={{...bS,background:"#f5f5f5",border:"1px solid #ddd",color:"#555"}} onClick={close}>閉じる</button></>)}
       </div></div>,document.body);})();
   const makeFirst=(sid,ph)=>{setCur(p=>{const a=[...((p.photos||{})[sid]||[])];const i=a.findIndex(x=>samePhoto(x,ph));if(i<=0)return p;const[x]=a.splice(i,1);a.unshift(x);return{...p,photos:{...(p.photos||{}),[sid]:a}};});
@@ -3598,10 +3699,19 @@ export default function App(){
   const busyBox=(phBusy&&!phAct&&!shotAct)?createPortal(<div data-busy="1" style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",zIndex:10002,display:"flex",alignItems:"center",justifyContent:"center",fontFamily:'"Helvetica Neue","Hiragino Sans",sans-serif'}}><div style={{background:"#fff",borderRadius:12,padding:"18px 22px",fontSize:16,fontWeight:700,color:"#1565C0"}}>{phBusy}</div></div>,document.body):null;
   // 一覧から、その項目へ飛ぶ
   const goRef=useRef(null);
-  const goTo=(uid,sid,cat)=>{const i=(points||[]).findIndex(p=>p&&p.uid===uid);if(i<0)return;setOutChk(null);goRef.current={uid,sid:String(sid||"")};setKkTab(points[i].grp==="随時"?(cat||null):null);editPoint(i);};
+  const goTo=(uid,sid,cat,br)=>{const i=(points||[]).findIndex(p=>p&&p.uid===uid);if(i<0)return;setOutChk(null);goRef.current={uid,sid:String(sid||"")};setKkTab(points[i].grp==="随時"?(cat||null):null);editPoint(i,br);};
   useEffect(()=>{const g=goRef.current;if(!g||screen!=="entry"||!cur||cur.uid!==g.uid)return;goRef.current=null;const ix=mergedSteps.findIndex(s=>String(s.id)===g.sid);if(ix<0)return;const tm=setTimeout(()=>{const el=document.getElementById(`stepcard-${ix}`);if(!el)return;const hd=document.getElementById("entry-sticky");el.style.scrollMarginTop=`${(hd?hd.offsetHeight:80)+8}px`;el.scrollIntoView({block:"start"});},120);return()=>clearTimeout(tm);
   // eslint-disable-next-line
   },[screen,cur&&cur.uid]);
+  // v2.8.0 継手の表：撮って済んだら、次のまだの継手へ進む（撮った写真が points に入ったのを見てから）。管番号がまだの時は、そのまま待つ。
+  //   ほかの継手の写真を見た後は、見る前の継手へ戻る
+  useEffect(()=>{if(screen!=="entry"||!gridOn||!curG||curG.n!=="継手"||pendingShot||shotAct||phBusy)return;const l=mergedSteps,uid=cur.uid,at=(u)=>(points||[]).findIndex(p=>p&&p.uid===u);
+    if(gridBack.current){const u=gridBack.current;gridBack.current=null;if(u!==uid){const i=at(u);if(i>=0)jointPick(i);else jointNew();return;}}
+    if(gridAdv.current!==uid)return;if(!progOf(cur,l).done){gridAdv.current=null;return;}const me=at(uid);if(me<0||!progOf(points[me],l).done)return;gridAdv.current=null;
+    if(kkComGroups.some(g=>g.fields.some(f=>(f.t==="text"||f.t==="num")&&isBlank(cur.measured["k:"+f.k]))))return;
+    const rs=pubRecs(curG),k=rs.findIndex(x=>x.p.uid===uid),q=[...rs.slice(k+1),...rs.slice(0,k)].find(x=>!progOf(x.p,l).done),pl=planOf.get("g:継手")||0;if(q)jointPick(q.i);else if(!pl||rs.length<pl)jointNew();
+  // eslint-disable-next-line
+  },[screen,gridOn,cur,points,!!pendingShot,!!shotAct,!!phBusy]);
   // v2.7.0 着手前・竣工：公共の工事は測点ごと（alb）。測点の画面と、着手前・竣工の画面の両方から撮れる
   const alb=isPub?albumView(points,albumPhotos,albumPositions,true,albAdd):null;
   const delAlbumPhoto=(id)=>{const dph=albumPhotos.find(x=>x.id===id);if(dph)toTrash([trashOf(dph,{kind:"al",phase:dph.phase,position:dph.position})]);setAlbumPhotos(p=>p.filter(x=>x.id!==id));};
@@ -3639,7 +3749,7 @@ export default function App(){
   // v2.7.0 施工計画書の写真管理の表：計画の数と撮った数
   const planL=isPub?planRows(header.plan):[];
   const planCtx=()=>({main:isKukaku?[]:mergedSteps,pts:mainPts,alb,gs:pubOn.map(g=>({n:g.n,t:g.t,many:!!g.many,steps:pubSteps(g),recs:g.many?(points||[]).filter(p=>p&&p.grp===g.n):pubRecs(g).map(x=>x.p)})),off:pubGs.filter(g=>pubOff.includes(g.n)).map(g=>g.n)});
-  const planT=planL.length&&(screen!=="entry"||curMany)?planTally(planL,planCtx()):[];
+  const planT=planL.length&&(screen!=="entry"||curMany||gridOn)?planTally(planL,planCtx()):[];
   const planSum=(()=>{const l=planT.filter(x=>x.ok!==null);return{n:l.length,ok:l.filter(x=>x.ok).length};})();
   // 計画の数：1枚ずつの項目（同じ項目に2行あれば足す）と、箇所の種類（2行あれば多い方）
   const planOf=new Map();planT.forEach(x=>{if(!x.at||x.n===null)return;const m=x.at.t==="m"||x.at.t==="pin";const k=m?"m:"+x.at.steps[0].id:x.at.t==="g"||x.at.t==="k"?"g:"+x.at.g.n:null;if(k)planOf.set(k,m?(planOf.get(k)||0)+x.n:Math.max(planOf.get(k)||0,x.n));});
@@ -3647,7 +3757,7 @@ export default function App(){
     if(at.t==="al"){setScreen("album");return;}
     if(at.t==="m"||at.t==="pin"){const st=at.steps[0],p=(at.g.recs||[])[0];if(p)goTo(p.uid,st.id,st.cat);else openMany(st.cat);return;}
     const m=x.miss.find(y=>y.uid);if(m){goTo(m.uid,m.sid);return;}
-    const gn=at.g&&at.g.n;setScreen("list");if(gn)setTimeout(()=>{const el=document.querySelector(`[data-grp=${JSON.stringify(gn)}]`);if(el)el.scrollIntoView({block:"center"});},60);};
+    const gn=at.g&&at.g.n;if(gn&&treeOn){const o={...treeSt.open};treeCats.forEach(c=>c.br.forEach(b=>{if(b.grp&&b.grp.n===gn){o[c.id]=true;o[b.id]=true;}}));putTree({open:o,todo:false});}setScreen("list");if(gn)setTimeout(()=>{const el=document.querySelector(`[data-grp=${JSON.stringify(gn)}]`);if(el)el.scrollIntoView({block:"center"});},60);};
   const totalPhotos=(pt)=>{if(!pt.photos)return 0;return Object.values(pt.photos).reduce((s,a)=>s+a.length,0);};
 
   const handlePDF=()=>{
@@ -3866,25 +3976,72 @@ export default function App(){
 
   // ═══ ENTRY ═══
   if(screen==="entry"){
-    const doneState=(st)=>{const ph=((cur.photos&&cur.photos[st.id])||[]).length>0;if(st.photoOnly)return ph?"done":"none";const filled=st.inputs.length>0&&st.inputs.every(f=>{const v=cur.measured[`${st.id}_${f}`];return v!==undefined&&v!=="";});if(filled&&ph)return"done";if(filled||ph)return"partial";return"none";};
+    const doneState=(st)=>stDone(cur,st);
+    // v2.8.0 ツリーの枝から開いた時（brN）：その枝の項目（brS）だけを並べる。枝が全部の項目を持つ時は、いつもの並び
+    const brN=curG?treeBr(brId):null;const brL=brN?(curMany?brN.many:brN.grp&&brN.grp.n===curG.n?brN.steps:[]):[];
+    const brS=brL.length>0&&brL.length<mergedSteps.length?new Set(brL.map(x=>String(x.id))):null;const inBr=(st)=>!brS||brS.has(String(st.id));
     // v2.4.0：〔△…〕の項目（必要な時だけ）は、撮っていなくても「次」に出さない。1枚ずつの写真には順番が無いので「次」を出さない
     const waits=(st)=>!curMany&&doneState(st)!=="done"&&!(st.opt&&doneState(st)==="none");
     const doneN=mergedSteps.filter(st=>doneState(st)==="done").length;
     const firstOpen=mergedSteps.findIndex(waits);
     // v2.2.2：区分のタブ。tabOn＝選んでいる区分（区分が2つ以上ある区画の工事だけ）。tabIdx＝今並べる項目の番号
-    const kkCats=isKukaku?[...new Set(mergedSteps.filter(s=>s.kk&&s.cat).map(s=>s.cat))]:[];
+    const kkCats=isKukaku&&!brS?[...new Set(mergedSteps.filter(s=>s.kk&&s.cat).map(s=>s.cat))]:[];
     const tabOn=(kkCats.length>=2&&kkTab&&kkCats.includes(kkTab))?kkTab:null;
-    const catIdx=(c)=>mergedSteps.map((s,i)=>i).filter(i=>!c||mergedSteps[i].cat===c);
+    const catIdx=(c)=>mergedSteps.map((s,i)=>i).filter(i=>inBr(mergedSteps[i])&&(!c||mergedSteps[i].cat===c));
     const tabIdx=catIdx(tabOn);
     const numIdx=tabIdx.filter(i=>!mergedSteps[i].free);   // 自由記入は「何項目のうち何項目」に数えない（v2.4.1）
     const vDone=numIdx.filter(i=>doneState(mergedSteps[i])==="done").length;
     const freeTop=isKukaku&&!curMany;const freeOn=freeTop&&freeOpen;   // 区画・箇所：画面の上の「自由記入で撮る」を押すと、いちばん上に出る
     // タブの「次」＝その区分で最後に撮った項目より後ろの、まだ撮っていない最初の項目（飛ばした項目に戻らない）。後ろに無ければ、飛ばした項目の最初
-    const vNext=(()=>{if(!tabOn)return firstOpen;let last=-1;tabIdx.forEach(i=>{if(doneState(mergedSteps[i])!=="none")last=i;});
+    //   公共の測点・箇所（v2.8.0）：最後に撮った項目より後ろの、まだの最初（飛ばした項目に戻らない）
+    const vNext=(()=>{if(curMany)return-1;if(isPub&&!tabOn){const st=nextStep(cur,numIdx.map(i=>mergedSteps[i]));return st?mergedSteps.indexOf(st):-1;}if(!tabOn)return firstOpen;let last=-1;tabIdx.forEach(i=>{if(doneState(mergedSteps[i])!=="none")last=i;});
       const a=tabIdx.find(i=>i>last&&waits(mergedSteps[i]));if(a!==undefined)return a;const b=tabIdx.find(i=>waits(mergedSteps[i]));return b===undefined?-1:b;})();
     const jumpTo=(i)=>{const el=document.getElementById(`stepcard-${i}`);if(!el)return;if(isKukaku){const hd=document.getElementById("entry-sticky");if(hd)el.style.scrollMarginTop=`${hd.offsetHeight+8}px`;}el.scrollIntoView({behavior:"smooth",block:"start"});};
     const pickTab=(c)=>{setKkTab(c);setTimeout(()=>{if(!c){window.scrollTo({top:0});return;}const l=catIdx(c);if(l.length)jumpTo(l[0]);},60);};
     const stCol=(d)=>d==="done"?"#2E7D32":d==="partial"?"#F9A825":"#ccc";
+    const jointTabs=(at)=>{const g=pubOn.find(x=>x.n==="継手"),b=treeBr("tsugite");if(!g||!b||!b.many.length)return null;const sts=pubSteps(g),rs=pubRecs(g),d=rs.filter(x=>progOf(x.p.uid===cur.uid?cur:x.p,sts).done).length,pl=Math.max(rs.length,planOf.get("g:継手")||0);
+      const kp=pubManyPt&&pubManyPt.uid===cur.uid?cur:pubManyPt,kn=b.many.reduce((a,st)=>a+stPhotos(kp,st).length,0),kl=b.many.reduce((a,st)=>a+(planOf.get("m:"+st.id)||0),0);
+      const chip=(i,x,f)=>(<button key={i} data-jtab={i} aria-pressed={at===i} onClick={at===i?undefined:f} style={{flex:1,minHeight:42,border:`2px solid ${at===i?"#66309B":"#C9D2DA"}`,borderRadius:10,background:at===i?"#F3EBFB":"#fff",color:at===i?"#66309B":"#1F2933",fontSize:14,fontWeight:800,cursor:"pointer",fontFamily:"inherit"}}>{x}</button>);
+      return(<div style={{display:"flex",gap:8,margin:"0 0 8px"}}>{chip(0,`${pipeType==="HPPE"?"EF継手":"継手"}　${d}/${pl}`,()=>{openGrid();window.scrollTo({top:0});})}{chip(1,`K形など　${kn}${kl?`/${kl}`:"枚"}`,()=>{openBr("tsugite");window.scrollTo({top:0});})}</div>);};
+    const syncChip=(()=>{const b=unsynced>0?{t:`⚠ 未送信${unsynced}枚`,c:"#C62828",bg:"#FFEBEE"}:syncStatus==="synced"?{t:"☁ 同期済",c:"#2E7D32",bg:"#E8F5E9"}:syncStatus==="syncing"?{t:"☁ 同期中…",c:"#E65100",bg:"#FFF3E0"}:{t:"⚠ オフライン",c:"#C62828",bg:"#FFEBEE"};return(<span style={{fontSize:11,fontWeight:700,color:b.c,background:b.bg,padding:"4px 8px",borderRadius:10,whiteSpace:"nowrap"}}>{b.t}</span>);})();
+    if(gridOn&&curG&&curG.n==="継手"){
+      const need=mergedSteps.filter(x=>!x.opt),cells=need.length?need:mergedSteps,optN=mergedSteps.length-cells.length;const plan=planOf.get("g:継手")||0;
+      const recs=pubRecs(curG).map(r=>r.p.uid===cur.uid?{...r,p:cur}:r),real=recs.some(r=>r.p.uid===cur.uid);
+      const rows=[...recs.map(r=>({...r,uid:r.p.uid})),...(real?[]:[{p:cur,i:-1,uid:cur.uid}])].map(r=>({...r,g:progOf(r.p,cells)}));
+      const more=real&&(!plan||recs.length<plan)?pubNextName(points,curG):"";   // 次に足す継手（まだ工事に入れていない）
+      const doneR=rows.filter(r=>r.g.done),hide=gridAll?[]:doneR.filter(r=>r.uid!==cur.uid).slice(0,-2);const hid=new Set(hide.map(r=>r.uid));const coms=kkComGroups.flatMap(g=>g.fields).filter(f=>f.t==="text"||f.t==="num");
+      const asks=(st)=>(stepSpec(st)||[]).some(f=>(f.t==="num"||f.t==="text"||f.t==="choice")&&!f.opt);
+      const toRec=(sid)=>{gridBack.current=null;setGridOn(false);setBrId("tsugite");setTimeout(()=>{const ix=sid?mergedSteps.findIndex(x=>String(x.id)===String(sid)):-1;if(ix>=0)jumpTo(ix);else window.scrollTo({top:0});},80);};
+      const press=(r,st)=>{const ph=stPhotos(r.p,st);if(r.uid!==cur.uid){gridBack.current=ph.length?cur.uid:null;jointPick(r.i);}if(ph.length)openShot(st.id,ph[ph.length-1],r.uid);else if(asks(st))toRec(st.id);else takePhoto(st.id);};
+      const nCol=66,cols=`${nCol}px repeat(${cells.length}, minmax(0, 1fr))`;
+      const cell=(k,on,nx,n,lab,f)=>(<button key={k} data-cell={k} data-cs={on?"done":nx?"next":"none"} aria-label={lab} onClick={f} style={{position:"relative",display:"flex",alignItems:"center",justifyContent:"center",height:44,padding:0,borderRadius:10,border:`1.5px solid ${on?"#A5D6A7":"#1565C0"}`,background:on?"#E8F5E9":nx?"#1565C0":"#fff",cursor:"pointer"}}>{on?<IcOk c="#1E6B2B" s={21}/>:<IcCam c={nx?"#fff":"#1565C0"} s={21}/>}{n>1&&<span style={{position:"absolute",right:3,top:1,fontSize:10,fontWeight:800,color:"#1E6B2B"}}>{n}</span>}</button>);
+      return(<div style={{...S.w,zoom:fontScale}} data-grid="1">
+        <input ref={fileRef} type="file" accept="image/*" capture="environment" style={{display:"none"}} onChange={onPhotoTaken}/>
+        <div id="entry-sticky" style={{position:"sticky",top:0,zIndex:50,background:"var(--color-background-primary,#fff)",padding:"8px 6px 4px",marginBottom:4,borderBottom:"1px solid #e0e0e0"}}>
+          <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:8}}>
+            <button onClick={savePoint} style={{flexShrink:0,padding:"9px 10px",borderRadius:10,border:"1.5px solid #90A4AE",background:"#fff",color:"#37474F",fontSize:14,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>← 一覧</button>
+            <div style={{flex:1,minWidth:0}}><div style={{fontSize:11.5,fontWeight:700,color:"#66309B"}}>品質管理写真</div><div style={{fontSize:16,fontWeight:800,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>接合<span data-jn={`${doneR.length}/${Math.max(recs.length,plan)}`} style={{fontSize:14,color:"#A83A00",marginLeft:8}}>{doneR.length}/{Math.max(recs.length,plan)}</span></div></div>{syncChip}</div>
+          {jointTabs(0)}
+          <div style={{display:"grid",gridTemplateColumns:cols,gap:6,padding:"0 4px",fontSize:10.5,fontWeight:700,color:"#4A5661",textAlign:"center",overflow:"hidden"}}><span/>{cells.map(st=><span key={st.id} style={{whiteSpace:"nowrap"}}>{gridHead(st)}</span>)}</div></div>
+        {doneR.length>2&&<button data-jold={hide.length} onClick={()=>setGridAll(v=>!v)} style={{...S.sm,display:"block",width:"100%",textAlign:"left",padding:"9px 6px",fontSize:13,fontWeight:700,color:"#1E6B2B",borderBottom:"1px solid #EEF1F4"}}>{gridAll?"済んだ継手をたたむ ▲":`済んだ継手 ${hide.length}か所を見る ▼`}</button>}
+        {rows.filter(r=>!hid.has(r.uid)).map(r=>{const on=r.uid===cur.uid,nx=on?nextStep(r.p,cells):null;const bad=r.g.any?issuesOf(r.p,{}).diff:[],bdN=bad.length,noB=on&&coms.filter(f=>isBlank(cur.measured["k:"+f.k])).map(f=>f.k);const no=String(kkCommonGet(kkCfg,r.p)("管番号")||"");
+          return(<div key={r.uid} data-joint={r.p.name} data-jon={on?1:undefined} style={{padding:"5px 4px",borderBottom:"1px solid #EEF1F4",background:on?"#FFF8E1":"transparent",borderRadius:on?10:0}}>
+            <div style={{display:"grid",gridTemplateColumns:cols,gap:6,alignItems:"center"}}>
+              <button onClick={()=>{if(on||r.g.done){if(r.uid!==cur.uid)editPoint(r.i,"tsugite");toRec("");}else jointPick(r.i);}} style={{padding:0,border:"none",background:"transparent",textAlign:"left",cursor:"pointer",fontFamily:"inherit",color:r.g.done?"#1E6B2B":"#1F2933",minHeight:44}}><span style={{display:"block",fontSize:13.5,fontWeight:800,lineHeight:1.25,wordBreak:"break-word"}}>{r.p.name}</span>{no&&<span style={{display:"block",fontSize:11,fontWeight:600,color:"#5B6770",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{no}</span>}{bdN>0&&<span data-jbd={bdN} style={{fontSize:11,fontWeight:800,color:"#BF360C"}}>⚠黒板</span>}</button>
+              {cells.map(st=>{const n=stPhotos(r.p,st).length;return cell(String(st.id),n>0,!!nx&&nx.id===st.id,n,`${r.p.name} ${st.title||st.name}${n?"の写真を見る":"を撮る"}`,()=>press(r,st));})}</div>
+            {on&&<div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",padding:"6px 2px 2px"}}>
+              {coms.map(f=>{const v=cur.measured["k:"+f.k];const x=v===undefined||v===null?"":String(v);return(<label key={f.k} style={{display:"flex",alignItems:"center",gap:5,fontSize:13,fontWeight:700}}>{f.k}<input aria-label={f.k} data-jno={f.k} placeholder={f.k==="管番号"?"例 12-13":""} value={x} inputMode={f.t==="num"?"decimal":undefined} onChange={e=>setKkCom(f.k,f.t==="num"?e.target.value.replace(/[^0-9.\-]/g,""):e.target.value)} style={{...S.inp,width:104,padding:"7px 8px",fontSize:16,fontWeight:700,border:`1.5px solid ${x.trim()?"#ddd":"#FFB300"}`,background:x.trim()?"#fff":"#FFFDE7"}}/></label>);})}
+              <span data-jnext={nx?(nx.title||nx.name):""} style={{flex:"1 1 120px",fontSize:12.5,fontWeight:700,color:"#1F2933",lineHeight:1.35}}>{nx?`次は ${nx.title||nx.name}`:noB.length?`写真はそろいました。${noB.join("・")}を入れてください`:"済み"}</span>
+              {bdN>0&&!noB.length&&!bad.some(x=>lostOf(x.d))&&<button data-jredo={bdN} disabled={!!phBusy} onClick={()=>askRedo(bad.map(x=>({uid:cur.uid,sid:x.sid,ph:x.ph})),[...new Set(bad.flatMap(x=>x.d.map(bdText)))].slice(0,6).join("\n"))} style={{...S.camBtn,width:"100%",padding:"8px 10px",background:"#FFF3E0",border:"1.5px solid #FFB74D",color:"#BF360C",fontSize:13}}>⚠ 撮った写真 {bdN}枚の黒板を、今の内容で作り直す</button>}</div>}
+          </div>);})}
+        {more?<div data-joint-new={more} style={{display:"grid",gridTemplateColumns:cols,gap:6,alignItems:"center",padding:"5px 4px",borderBottom:"1px solid #EEF1F4"}}>
+          <button onClick={jointNew} style={{padding:0,border:"none",background:"transparent",textAlign:"left",cursor:"pointer",fontFamily:"inherit",fontSize:13.5,fontWeight:700,color:"#5B6770",minHeight:44}}>{more}</button>
+          {cells.map(st=>cell(String(st.id),false,false,0,`${more} ${st.title||st.name}を撮る`,()=>{jointNew();if(asks(st))toRec(st.id);else takePhoto(st.id);}))}</div>
+          :real&&<button data-joint-add="1" onClick={jointNew} style={{...S.exp,background:"#fff",color:"#1565C0",border:"1px dashed #1565C0",margin:"10px 0 0"}}>＋ {pubNextName(points,curG)} を足す（計画の{plan}か所より多い時）</button>}
+        <div style={{fontSize:12,color:"#777",lineHeight:1.6,padding:"10px 4px"}}>左の番号を押すと、その継手の画面（写真を消す・撮り直す・管番号を直す）が開きます。{optN>0?`ライナ・白線など、必要な時だけの${optN}項目も、そこで撮れます。`:""}</div>
+        <button style={S.pri} onClick={savePoint}>✓ 一覧に戻る（写真は自動保存済み）</button>
+        {shotSheet}{shotPreview}{busyBox}
+      </div>);}
     // 狙いH と「あとで×になりそう」（v2.1.8）
     const winMap=planWindows(steps,design,H0,D,cur.measured,surfaceType);
     const riskMap=laterRisks(steps,winMap,cur.measured,design,surfaceType);
@@ -3926,25 +4083,30 @@ export default function App(){
     <input ref={fileRef} type="file" accept="image/*" capture="environment" style={{display:"none"}} onChange={onPhotoTaken}/>
     <div style={S.top}><button style={S.bk} onClick={()=>setScreen("list")}>← 戻る</button><span style={S.bg}>{curMany?PUB_MANY_NAME:cur.name}</span></div>
     <div id="entry-sticky" style={{position:"sticky",top:0,zIndex:50,background:"var(--color-background-primary,#fff)",padding:"8px 6px",marginBottom:8,borderBottom:"1px solid #e0e0e0"}}>
+      {brN&&<div data-path={brN.id} style={{fontSize:12,fontWeight:700,color:brN.cat.ink,background:brN.cat.bg,borderRadius:8,padding:"3px 9px",marginBottom:6,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{brN.cat.n}{curMany?"":` ＞ ${brN.n}`}</div>}
       <div style={{display:"flex",alignItems:"center",gap:8}}>
-        <button onClick={savePoint} style={{flexShrink:0,padding:"9px 10px",borderRadius:10,border:"1.5px solid #90A4AE",background:"#fff",color:"#37474F",fontSize:14,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>← 一覧</button>
+        <button {...(brN&&brN.id==="tsugite"&&!curMany&&gridFit(mergedSteps)?{"data-back-grid":1,onClick:()=>{openGrid(progOf(cur,mergedSteps).done?null:cur.uid);window.scrollTo({top:0});}}:{onClick:savePoint})} style={{flexShrink:0,padding:"9px 10px",borderRadius:10,border:"1.5px solid #90A4AE",background:"#fff",color:"#37474F",fontSize:14,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>{brN&&brN.id==="tsugite"&&!curMany&&gridFit(mergedSteps)?"← 表":"← 一覧"}</button>
         <div style={{flex:1,minWidth:0}}>
-          {curG&&<div style={{fontSize:15,fontWeight:700,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{curMany?(tabOn||"すべて"):cur.name}<span style={{fontSize:13,color:"#1565C0",marginLeft:8}}>{curMany?`${vDone}/${numIdx.length}項目`:`${tabOn?`${tabOn} `:""}${vDone}/${numIdx.length}`}</span></div>}
+          {curG&&<div style={{fontSize:15,fontWeight:700,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{curMany?(brS?brN.n:tabOn||"すべて"):cur.name}<span style={{fontSize:13,color:"#1565C0",marginLeft:8}}>{curMany?`${vDone}/${numIdx.length}項目`:`${tabOn?`${tabOn} `:""}${vDone}/${numIdx.length}`}</span></div>}
           {curG&&!curMany&&<div style={{fontSize:12,fontWeight:700,color:vNext>=0?"#E65100":"#2E7D32",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{vNext>=0?`次：${mergedSteps[vNext].title||mergedSteps[vNext].name}`:"撮り終わり ✅"}</div>}
           <div style={{fontSize:15,fontWeight:700,...(curG?{display:"none"}:{})}}>{tabOn?`${tabOn} `:""}完了 {vDone} / {numIdx.length}{vNext>=0&&<span style={{fontSize:12,color:"#E65100",marginLeft:8}}>次：{stepShort(mergedSteps[vNext])}</span>}{vNext<0&&<span style={{fontSize:12,color:"#2E7D32",marginLeft:8}}>{tabOn?`${tabOn}は`:"全工程"} 完了 ✅</span>}</div>
           <div style={{height:8,background:"#eee",borderRadius:4,marginTop:5,overflow:"hidden"}}><div style={{width:`${numIdx.length?Math.round(vDone/numIdx.length*100):0}%`,height:"100%",background:vNext<0?"#2E7D32":"#1565C0",transition:"width .3s"}}/></div>
         </div>
-        {(()=>{const b=unsynced>0?{t:`⚠ 未送信${unsynced}枚`,c:"#C62828",bg:"#FFEBEE"}:syncStatus==="synced"?{t:"☁ 同期済",c:"#2E7D32",bg:"#E8F5E9"}:syncStatus==="syncing"?{t:"☁ 同期中…",c:"#E65100",bg:"#FFF3E0"}:{t:"⚠ オフライン",c:"#C62828",bg:"#FFEBEE"};return(<span style={{fontSize:11,fontWeight:700,color:b.c,background:b.bg,padding:"4px 8px",borderRadius:10,whiteSpace:"nowrap"}}>{b.t}</span>);})()}
+        {syncChip}
         {!curMany&&<button onClick={()=>jumpTo(vNext<0?tabIdx[tabIdx.length-1]:vNext)} style={{...S.camBtn,padding:"9px 12px",whiteSpace:"nowrap"}}>▼ 次へ</button>}
       </div>
       <div style={{display:"flex",gap:3,marginTop:6,flexWrap:"wrap"}}>
         {numIdx.map(i=>{const st=mergedSteps[i];const d=doneState(st);return(<button key={st.id} onClick={()=>jumpTo(i)} title={st.name} style={{width:14,height:14,borderRadius:3,border:"none",padding:0,background:stCol(d),cursor:"pointer",opacity:d==="none"?0.5:1}}/>);})}
       </div>
+      {curG&&!curMany&&curG.n!=="継手"&&(()=>{const rs=pubRecs(curG);if(rs.length<2)return null;const l=brL.length?brL:mergedSteps;
+        return(<div data-places={rs.length} ref={el=>{if(!el||el.dataset.at===cur.uid)return;el.dataset.at=cur.uid;const a=el.querySelector('[aria-pressed="true"]');if(a)el.scrollLeft=Math.max(0,a.offsetLeft-el.offsetLeft-40);}} style={{display:"flex",gap:6,marginTop:8,overflowX:"auto",WebkitOverflowScrolling:"touch",paddingBottom:2}}>
+          {rs.map(({p,i})=>{const on=p.uid===cur.uid,g=progOf(on?cur:p,l);return(<button key={p.uid} aria-pressed={on} onClick={()=>{if(!on){editPoint(i,brId);window.scrollTo({top:0});}}} style={{flexShrink:0,padding:"8px 12px",borderRadius:12,border:`1.5px solid ${on?"#1565C0":g.done?"#A5D6A7":"#ccc"}`,background:on?"#E3F2FD":g.done?"#F1F8E9":"#fff",color:on?"#0D47A1":g.done?"#2E7D32":"#444",fontSize:14,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap",fontFamily:"inherit"}}>{(on?cur:p).name}<span style={{fontSize:11,fontWeight:600,marginLeft:5}}>{g.done?"✓":`${g.d}/${g.n}`}</span></button>);})}</div>);})()}
       {kkCats.length>=2&&(<div id="kk-tabs" style={{display:"flex",gap:6,marginTop:8,overflowX:"auto",WebkitOverflowScrolling:"touch",paddingBottom:2}}>
         {[null,...kkCats].map(c=>{const on=(tabOn||null)===c;const l=catIdx(c).filter(i=>!mergedSteps[i].free);const dn=l.filter(i=>doneState(mergedSteps[i])==="done").length;const all=l.length>0&&dn===l.length;
           return(<button key={c||"_all"} onClick={()=>pickTab(c)} style={{flexShrink:0,padding:"8px 12px",borderRadius:16,border:`1.5px solid ${on?"#1565C0":all?"#A5D6A7":"#ccc"}`,background:on?"#1565C0":all?"#F1F8E9":"#fff",color:on?"#fff":all?"#2E7D32":"#444",fontSize:14,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>{c||"すべて"}<span style={{fontSize:11,fontWeight:600,marginLeft:5,opacity:0.85}}>{dn}/{l.length}</span></button>);})}
       </div>)}
     </div>
+    {curMany&&brN&&brN.id==="tsugite"&&brN.grp&&jointTabs(1)}
     {freeTop&&freeBar({kind:"here",n:freePhotos(cur).length,blank:freeBlank(cur),mark:freeOpen?"▲":"▼",onClick:()=>{const op=!freeOpen;setFreeOpen(op);if(op)setTimeout(()=>{const el=document.getElementById("freecard"),hd=document.getElementById("entry-sticky");if(el){el.style.scrollMarginTop=`${(hd?hd.offsetHeight:0)+8}px`;el.scrollIntoView({block:"start"});}},30);}})}
     {isPub&&!curG&&pubOn.some(g=>g.many)&&freeBar({kind:"point",n:0,blank:0,mark:"▶",onClick:()=>openFree(cur.name)})}
     {curMany?<div style={{...S.c,background:"#F3F8FF",border:"1px solid #90CAF9",fontSize:13,color:"#333",lineHeight:1.55}}>1枚ごとに、数字や文字を入れてから撮ります（黒板に入ります）。保存すると欄は空に戻るので、次の1枚の分を入れて、また撮ってください。</div>:<div style={S.c}><div style={{display:"flex",gap:8}}>
@@ -3972,7 +4134,7 @@ export default function App(){
     {alb&&!curG&&albCard("pre")}
     {[...(freeOn?[FREE_STEP]:[]),...mergedSteps].map((step,ix)=>{
       const stepIdx=freeOn?ix-1:ix;   // 上に出した自由記入は −1
-      if(tabOn&&stepIdx>=0&&step.cat!==tabOn)return null;
+      if(stepIdx>=0&&((tabOn&&step.cat!==tabOn)||!inBr(step)))return null;
       const photos=(cur.photos&&cur.photos[step.id])||[];
       const seqBadge=step.free?null:(<span style={{fontSize:12,color:"#777",fontWeight:700,flexShrink:0,background:"#eee",borderRadius:6,padding:"2px 6px"}}>{numIdx.indexOf(stepIdx)+1}/{numIdx.length}</span>);
       const isNext=stepIdx>=0&&stepIdx===vNext;
@@ -3985,7 +4147,7 @@ export default function App(){
       const bigCam=(done)=>(<button onClick={()=>takePhoto(step.id)} style={{width:"100%",marginTop:10,padding:"14px",fontSize:17,fontWeight:700,borderRadius:12,border:done?"2px solid #A5D6A7":"none",background:done?"#fff":"#1565C0",color:done?"#2E7D32":"#fff",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>{done?(many?`📷 もう1枚撮る（${photos.length}枚 撮影済）`:`📷 追加で撮る（${photos.length}枚 撮影済）`):"📷 撮影する"}</button>);
       if(step.photoOnly){
         const done=photos.length>0;
-        const kkHdr=(!tabOn&&step.kk&&step.cat&&stepIdx>=0&&(stepIdx===0||(mergedSteps[stepIdx-1].cat||"")!==step.cat))?(<div style={{margin:"16px 4px 6px",fontSize:14,fontWeight:800,color:"#0D47A1",borderBottom:"2px solid #90CAF9",paddingBottom:3}}>■ {step.cat}</div>):null;
+        const kkHdr=(!tabOn&&!brS&&step.kk&&step.cat&&stepIdx>=0&&(stepIdx===0||(mergedSteps[stepIdx-1].cat||"")!==step.cat))?(<div style={{margin:"16px 4px 6px",fontSize:14,fontWeight:800,color:"#0D47A1",borderBottom:"2px solid #90CAF9",paddingBottom:3}}>■ {step.cat}</div>):null;
         const card=(<div key={step.id} id={stepIdx<0?"freecard":`stepcard-${stepIdx}`} {...(step.free?{"data-freecard":"1"}:{})} style={{...S.c,padding:"12px 14px",background:done?"#F1F8E9":isNext?"#F5F9FF":"#FAFAF5",borderLeft:`5px solid ${done?"#2E7D32":isNext?"#1565C0":"#FFB74D"}`,scrollMarginTop:90,...cardFrame}}>
           {step.kk?(<div>
             <div style={{display:"flex",alignItems:"center",gap:8}}>
@@ -4121,8 +4283,10 @@ export default function App(){
     {isKukaku&&mergedSteps.length===0&&<div style={{...S.c,fontSize:13,color:"#C62828",fontWeight:700}}>撮る項目がありません。工事情報の画面で区分を入れてください。</div>}
     {isKukaku&&(()=>{const ids=new Set([...mergedSteps,FREE_STEP].map(x=>String(x.id)));const n=Object.entries(cur.photos||{}).reduce((a,[k,arr])=>a+(ids.has(String(k))?0:(Array.isArray(arr)?arr.length:0)),0);if(!n)return null;
       return(<div style={{...S.c,background:"#FFF8E1",border:"1px solid #FFCC80",fontSize:12,color:"#8D6E00",lineHeight:1.5}}>この{kkCfg.label}には、リストに無い写真が {n} 枚あります（外した区分・項目の写真、または古い版のアプリで撮った写真）。区分や項目を戻すと出てきます。写真は消えていません。</div>);})()}
+    {brS&&!curMany&&<button data-br-all="1" style={{...S.exp,background:"#fff",color:"#555",border:"1px solid #ddd",marginBottom:8}} onClick={()=>{setBrId(null);window.scrollTo({top:0});}}>この{curG.unit||curG.n}の写真を全部見る（ほか{mergedSteps.length-brL.length}項目）</button>}
+    {curG&&curG.n==="継手"&&treeOn&&gridFit(mergedSteps)&&<button data-to-grid="1" style={{...S.exp,background:"#F3EBFB",color:"#66309B",border:"1px solid #CE93D8",marginBottom:8}} onClick={()=>{openGrid(progOf(cur,mergedSteps).done?null:cur.uid);window.scrollTo({top:0});}}>継手の表に戻る</button>}
     {curG&&!curMany&&(()=>{const u=curG.unit||curG.n;const nx=pubRecs(curG).find(r=>r.i>editIdx);
-      return(<button data-next="1" style={{...S.pri,background:"#fff",color:"#1565C0",border:"2px solid #1565C0",marginBottom:8}} onClick={()=>{if(nx)editPoint(nx.i);else pubAdd(curG);window.scrollTo({top:0});}}>{nx?`▶ 次の${u}（${nx.p.name}）へ`:`＋ 次の${u}（${pubNextName(points,curG)}）を足して開く`}</button>);})()}
+      return(<button data-next="1" style={{...S.pri,background:"#fff",color:"#1565C0",border:"2px solid #1565C0",marginBottom:8}} onClick={()=>{if(nx)editPoint(nx.i,brId);else pubAdd(curG,brId);window.scrollTo({top:0});}}>{nx?`▶ 次の${u}（${nx.p.name}）へ`:`＋ 次の${u}（${pubNextName(points,curG)}）を足して開く`}</button>);})()}
     <button style={S.pri} onClick={savePoint}>✓ 一覧に戻る（入力・写真は自動保存済み）</button>
     {curG&&!curMany&&<button data-off="1" style={{...S.sm,display:"block",margin:"14px auto 4px",fontSize:12,color:"#999"}} onClick={()=>{const n=totalPhotos(cur);if(!window.confirm(`「${cur.name}」を一覧とPDFから外しますか？${n?`\n\n写真が${n}枚あります。`:""}\n写真・数字は消えません（一覧の「外した箇所」から戻せます）。`))return;
       const off={...cur,measured:{...(cur.measured||{}),"k:_off":"1"}};setCur(off);setPoints(p=>putCur(p,off));setScreen("list");}}>この{curG.unit||curG.n}を一覧から外す（間違えて足した時）</button>}
@@ -4480,6 +4644,9 @@ export default function App(){
   const limNg=(p,sts)=>sts.reduce((n,st)=>n+(stepSpec(st)||[]).filter(f=>{if(f.t!=="num"||!f.lim)return false;const l=limText(f.lim,((p&&p.measured)||{})[`${st.id}_f_${f.k}`],{pipeType,dia,u:f.u});return!!(l&&l.bad);}).length,0);
   const pubLinesOf=(ns)=>PUB_LINES.filter(x=>{const p=pubLine(x);return!!p&&ns.includes(p.g);});
   const pubMiss=isPub&&pubGs.length>0?PUB_GRPS.filter(g=>!pubGs.some(x=>x.n===g.n)):[];
+  const pubMore=pubMiss.length>0&&<div style={{borderTop:treeOn?"none":"1px solid #DCE9F7",paddingTop:7,marginTop:2}}><button data-pub-more="1" style={{...S.sm,fontSize:13,color:"#1565C0",textAlign:"left"}} onClick={()=>{const ns=pubMiss.map(g=>g.n);if(!window.confirm(`次の写真の項目も、この工事に足しますか？\n\n${pubMiss.map(g=>"・"+g.t).join("\n")}\n\n今までの写真・数字は変わりません。`))return;setCheckItems(p=>[...(p||[]),...pubLinesOf(ns)]);}}>＋ ほかの種類も足す（{[...pubMiss].sort((x,y)=>(x.many?1:0)-(y.many?1:0)).map(g=>g.many?"切管・材料・安全など":g.unit||g.n).join("・")}）</button></div>;
+  const pubOffBox=pubOffRecs.length>0&&<div style={{borderTop:treeOn&&!pubMiss.length?"none":"1px solid #DCE9F7",paddingTop:7,marginTop:2}}><button style={{...S.sm,fontSize:12,color:"#777"}} onClick={()=>setPubOffOpen(v=>!v)}>外した箇所 {pubOffRecs.length}{pubOffOpen?"（閉じる）":"（見る）"}</button>
+        {pubOffOpen&&<div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:6}}>{pubOffRecs.map(({p,i})=><button key={i} onClick={()=>setPoints(q=>q.map((x,j)=>{if(j!==i)return x;const m={...(x.measured||{})};delete m["k:_off"];return{...x,measured:m};}))} style={pubChip("#fff","#ccc","#777")}>{p.name} を戻す</button>)}</div>}</div>;
   const pubCard=!isPub?null:pubGs.length===0?(checkItems.length>0?<><button data-pub-add="1" style={{...S.exp,background:"#F3F8FF",color:"#0D47A1",border:"1px dashed #1565C0"}} onClick={()=>{if(!window.confirm("測点のほかの写真（切管・継手・給水管・水圧試験・舗装温度・材料検査・安全管理・仮設・残土など）を、この工事に足しますか？\n\n市の仕様書（R8.4改定）の写真の項目です。\n今までの測点・写真・PDFは変わりません。"))return;setCheckItems(p=>[...(p||[]),...PUB_LINES]);}}>＋ 測点のほかの写真（切管・品質・材料・安全など）を使う</button>
     <button data-pub-add="弁" style={{...S.exp,background:"#F3F8FF",color:"#0D47A1",border:"1px dashed #1565C0"}} onClick={()=>{if(!window.confirm("弁（仕切弁・空気弁など）の出来形を、この工事に足しますか？\n\n弁函の検測（芯のずれ・高さ）と、すり付けの写真です。検査記録表も出せます。\n弁の設置・弁筐の組立の写真（埋める前）は入りません。これから埋める工事は、上のボタンを使ってください。\n\n今までの測点・写真・PDFは変わりません。"))return;setCheckItems(p=>[...(p||[]),...VALVE_LINES]);}}>＋ 弁の出来形だけ使う（弁函の検測・すり付け）</button></>:null):(
     <div data-pub="1" style={{...S.c,background:"#F3F8FF",border:"1px solid #90CAF9",marginBottom:0}}>
@@ -4495,10 +4662,10 @@ export default function App(){
           const ng=limNg(p,sts);
           return(<button key={i} data-ng={ng||undefined} onClick={()=>{setKkTab(null);editPoint(i);}} style={ng?pubChip("#FFEBEE","#C62828","#C62828"):pubChip(all?"#E8F5E9":any?"#FFF8E1":"#fff",all?"#81C784":any?"#FFB300":"#B0BEC5",all?"#2E7D32":any?"#E65100":"#546E7A")}>{p.name}<span style={{fontSize:12,marginLeft:5}}>{all&&!ng?"✓":`${dn}/${need.length}`}</span>{ng>0&&<span title="規格の外" style={{fontSize:13,fontWeight:800,marginLeft:4}}>×</span>}{(()=>{const t=ptTags(p);return t.el?<span data-warn={`${t.b}/${t.d}`} style={{fontSize:12,marginLeft:4}}>⚠</span>:null;})()}</button>);})}
         <button data-add={g.n} onClick={()=>pubAdd(g)} style={pubChip("#E3F2FD","#1565C0","#1565C0")}>＋ 足す</button></div>);})}
-      {pubMiss.length>0&&<div style={{borderTop:"1px solid #DCE9F7",paddingTop:7,marginTop:2}}><button data-pub-more="1" style={{...S.sm,fontSize:13,color:"#1565C0",textAlign:"left"}} onClick={()=>{const ns=pubMiss.map(g=>g.n);if(!window.confirm(`次の写真の項目も、この工事に足しますか？\n\n${pubMiss.map(g=>"・"+g.t).join("\n")}\n\n今までの写真・数字は変わりません。`))return;setCheckItems(p=>[...(p||[]),...pubLinesOf(ns)]);}}>＋ ほかの種類も足す（{[...pubMiss].sort((x,y)=>(x.many?1:0)-(y.many?1:0)).map(g=>g.many?"切管・材料・安全など":g.unit||g.n).join("・")}）</button></div>}
-      {pubOffRecs.length>0&&<div style={{borderTop:"1px solid #DCE9F7",paddingTop:7,marginTop:2}}><button style={{...S.sm,fontSize:12,color:"#777"}} onClick={()=>setPubOffOpen(v=>!v)}>外した箇所 {pubOffRecs.length}{pubOffOpen?"（閉じる）":"（見る）"}</button>
-        {pubOffOpen&&<div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:6}}>{pubOffRecs.map(({p,i})=><button key={i} onClick={()=>setPoints(q=>q.map((x,j)=>{if(j!==i)return x;const m={...(x.measured||{})};delete m["k:_off"];return{...x,measured:m};}))} style={pubChip("#fff","#ccc","#777")}>{p.name} を戻す</button>)}</div>}</div>}
+      {pubMore}
+      {pubOffBox}
     </div>);
+  const pubExtra=pubGs.length===0?pubCard:(pubMiss.length>0||pubOffRecs.length>0)?(<div style={{...S.c,padding:"8px 14px 12px",marginBottom:0}}>{pubMore}{pubOffBox}</div>):null;
   const pubBook=(isPub&&pubGs.length>0)?(<div data-book="1" style={{...S.c,background:"#E8F5E9",border:"1px solid #A5D6A7",marginBottom:0}}>
     <div style={{fontSize:15,fontWeight:800,color:"#1B5E20"}}>提出用のPDF（仕様書の見出しの順）</div>
     <div style={{fontSize:12,color:"#555",margin:"2px 0 6px",lineHeight:1.5}}>見出しごとに1つのPDFになります（表紙付き・両面で刷れます）</div>
@@ -4536,6 +4703,86 @@ export default function App(){
   // 同じ名前が2つある時（前の版で付けた物など）。中身は番号で分かれているので混ざらないが、書類で見分けが付かないので知らせる
   const sameNames=(()=>{const m=new Map();(points||[]).forEach(p=>{if(!p||pubHidden(p))return;const k=nameKey(p);if(k)m.set(k,(m.get(k)||0)+1);});return[...m].filter(([,n])=>n>1).map(([k])=>k);})();
   const dupes=dupPairs(points);
+  // 測点の判定の数（○・×）
+  const judgeOf=(pt)=>{let ok=0,ng=0;const m=pt.measured||{};const put=(j)=>{if(j==="○")ok++;if(j==="×")ng++;};
+    steps.forEach(step=>{step.inputs.forEach(f=>{const d=dv(f,step.id,m);const mv=m[`${step.id}_${f}`];if(d!==null&&mv&&mv!=="")put(judge(Number(mv)-Number(d),f));});
+      if(step.tKey){const tM=calcT(step,m);const tD=design[step.tKey]?Number(design[step.tKey]):null;if(tM!==null&&tD!==null)put(judge(tM-tD,step.tKey));}
+      step.extra.forEach(ex=>{const av=autoExtra(ex,step,steps,m);if(av!==null)put(judge(av-ex.design,ex.key,ex));});});
+    return{ok,ng};};
+  // ═══ 撮影ツリー（v2.8.0） ═══
+  const openAlb=(nm)=>{setScreen("album");setTimeout(()=>{const l=[...document.querySelectorAll("[data-alb-row]")],i=l.findIndex(x=>x.getAttribute("data-alb-row")===nm);if(i>0)l[i].scrollIntoView({block:"center"});},80);};
+  const treeBox=!treeOn?null:(()=>{
+    const mainL=mergedSteps.filter(x=>!x.free),dekiL=mainL.filter(x=>!x.photoOnly);const nm=(st)=>st.photoOnly?(st.title||st.name):`${st.name}（検測）`;const albR=alb?alb.rows.filter(r=>r.uid):[];
+    // さっきの続き：この端末でさっき撮った所の次（測点・継手などの流れごと。新しい順）。この端末でまだ撮っていない時は、いちばん新しい写真の次
+    const nows=(()=>{const L=mainPts.length;
+      const main=(from)=>{for(let k=0;k<L;k++){const p=mainPts[(from+k)%L],st=nextStep(p,mainL);if(st)return{u:p.uid,s:st.id,t:`${p.name} ＞ ${nm(st)}`};}return null;};
+      const al=(ph,from)=>{for(let k=0;k<albR.length;k++){const r=albR[(from+k)%albR.length];if(!r[ph].length)return{al:ph,n:r.name,t:`${ph==="pre"?"着手前":"完成"} ＞ ${r.name}`};}return null;};
+      const any=()=>main(0)||al("comp",0)||al("pre",0);
+      let h="さっきの続き",vs=lastShots;
+      if(!vs.length){h="続き";const by=new Map();const put=(f,ph,o)=>{const at=(ph&&ph.exif&&ph.exif.shotAt)||"",e=by.get(f);if(at&&(!e||at>e.at))by.set(f,{f,at,...o});};
+        (points||[]).forEach(p=>{if(p&&p.grp!=="随時"&&!pubHidden(p))Object.entries(p.photos||{}).forEach(([s,a])=>{if(s!==FREE_ID)(Array.isArray(a)?a:[]).forEach(x=>put(p.grp||"",x,{k:"pt",u:p.uid,s}));});});albR.forEach(r=>["pre","comp"].forEach(ph=>r[ph].forEach(x=>put("",x,{k:"al",ph,u:r.uid}))));
+        vs=[...by.values()].sort((a,b)=>a.at<b.at?1:-1);}
+      // その流れの中の、次の1つ（その流れが全部済んでいれば null）
+      const one=(v)=>{if(v.k==="al")return al(v.ph,albR.findIndex(r=>r.uid===v.u)+1)||any();
+        const p=(points||[]).find(x=>x&&x.uid===v.u&&!pubHidden(x));if(!p)return null;
+        if(!p.grp){const st=nextStep(p,mainL,v.s);return st?{u:p.uid,s:st.id,t:`${p.name} ＞ ${nm(st)}`}:main(mainPts.indexOf(p)+1)||any();}
+        const g=pubOn.find(x=>x.n===p.grp);if(!g)return null;const rs=pubRecs(g);
+        if(g.n==="継手"){const l=pubSteps(g),mk=(q,st)=>({grid:1,u:q?q.uid:null,t:`${q?q.name:pubNextName(points,g)} ＞ ${nm(st)}`});const st=nextStep(p,l,v.s);if(st)return mk(p,st);const q=rs.find(x=>nextStep(x.p,l));if(q)return mk(q.p,nextStep(q.p,l));const pl=planOf.get("g:継手")||0;return!pl||rs.length<pl?mk(null,l.find(x=>!x.opt)||l[0]):null;}
+        const b=treeCats.flatMap(c=>c.br).find(x=>x.grp&&x.grp.n===g.n&&x.steps.some(y=>String(y.id)===String(v.s)));const l=b?b.steps:pubSteps(g);const at=rs.findIndex(x=>x.p.uid===p.uid);
+        for(const q of [rs[at],...rs.slice(at+1),...rs.slice(0,at)]){const st=q&&nextStep(q.p,l,q.p.uid===p.uid?v.s:null);if(st)return{u:q.p.uid,s:st.id,b:b&&b.id,t:`${q.p.name} ＞ ${nm(st)}`};}return null;};
+      const out=[];vs.forEach((v,i)=>{const o=one(v);if(o&&!out.some(x=>x.t===o.t))out.push({h:i?"続き":h,...o});});
+      if(!out.length){const o=(vs.length?null:al("pre",0))||any();if(o)out.push({h:vs.length?"続き":"ここから",...o});}
+      return out.slice(0,2);})();const now=nows[0]||null;
+    const nowGo=(n)=>{if(!n)return;if(n.al)openAlb(n.n);else if(n.grid)openGrid(n.u);else goTo(n.u,n.s,null,n.b);};
+    // 枝の進み：v＝右に出す数、s＝done 済・mid 途中・none まだ・some 撮った（数の決まりは無い）・opt 必要な時だけ、w＝まだの物がある
+    const info=(b)=>{
+      if(b.t==="pre"||b.t==="comp"){const n=albR.length,d=albR.filter(r=>r[b.t].length).length,k=((alb&&alb.photos)||[]).filter(x=>x.phase===b.t).length;return n?{v:`${d}/${n}`,s:d>=n?"done":d?"mid":"none",w:d<n}:{v:`${k}枚`,s:k?"some":"none",w:!k};}
+      if(b.t){const l=b.t==="pts"?mainL:dekiL,rows=mainPts.map(p=>({p,i:points.indexOf(p),...progOf(p,l),ng:judgeOf(p).ng})),d=rows.filter(r=>r.done).length;return{rows,v:`${d}/${rows.length}`,s:rows.length&&d>=rows.length?"done":rows.some(r=>r.any)?"mid":"none",w:!rows.length||d<rows.length};}
+      const K=b.many.map(st=>({st,n:stPhotos(pubManyPt,st).length,pl:planOf.get("m:"+st.id)||0})),miss=K.filter(x=>x.pl?x.n<x.pl:!x.st.opt&&!x.n).length,kn=K.reduce((a,x)=>a+x.n,0);
+      if(b.grp){const rows=pubRecs(b.grp).map(({p,i})=>({p,i,...progOf(p,b.steps),ng:limNg(p,b.steps)})),d=rows.filter(r=>r.done).length,goal=Math.max(rows.length,planOf.get("g:"+b.grp.n)||0);
+        return{rows,v:goal?`${d}/${goal}`:"0か所",s:goal&&d>=goal?(miss?"mid":"done"):rows.some(r=>r.any)||kn?"mid":"none",w:!goal||d<goal||miss>0};}
+      const one=K.length===1&&K[0].pl?K[0]:null;
+      return{v:one?`${one.n}/${one.pl}`:kn||miss?`${kn}枚`:"必要な時",more:!one&&kn>0&&miss>0?`あと${miss}項目`:"",s:miss?(kn?"mid":"none"):!kn?"opt":K.some(x=>x.pl)&&K.every(x=>x.pl||x.st.opt)?"done":"some",w:miss>0};};
+    const nc={done:"#1E6B2B",mid:"#A83A00",none:"#5B6770",some:"#0D56A6",opt:"#7B8794"};
+    const num=(o)=>(<span data-tn={o.v} data-ts={o.s} style={{flexShrink:0,textAlign:"right",fontSize:13,fontWeight:800,color:nc[o.s],lineHeight:1.25}}>{o.s==="done"?"済 ":""}{o.v}{o.more&&<span style={{display:"block",fontSize:11,fontWeight:700}}>{o.more}</span>}</span>);
+    const bs={display:"flex",alignItems:"center",gap:7,width:"100%",boxSizing:"border-box",border:"none",borderBottom:"1px solid #EEF1F4",textAlign:"left",color:"#1F2933",cursor:"pointer",fontFamily:"inherit"};
+    const tag=(x,bg,co,k)=>(<span key={k} {...(k?{["data-t-"+k]:x}:{})} style={{display:"inline-block",marginLeft:5,fontSize:11,fontWeight:700,color:co,background:bg,borderRadius:6,padding:"0 5px",whiteSpace:"nowrap"}}>{x}</span>);
+    const recRow=(b,r)=>{const deki=b.t==="deki",main=!!b.t,cur1=!!now&&now.u===r.p.uid&&!deki,tg=deki?null:ptTags(r.p);const go=()=>{setKkTab(null);if(deki){const st=dekiL.find(x=>stWait(r.p,x))||dekiL[0];if(st)goTo(r.p.uid,st.id);else editPoint(r.i);}else editPoint(r.i,main?null:b.id);};
+      return(<button key={b.id+r.p.uid} data-rec={r.p.uid} data-now1={cur1?1:undefined} onClick={go} style={{...bs,minHeight:39,padding:"3px 12px 3px 52px",background:cur1?"#FFF8E1":"#F8FAFC"}}>
+        <span style={{flex:1,minWidth:0,fontSize:14,fontWeight:cur1?800:600,lineHeight:1.35,wordBreak:"break-word"}}>{r.p.name}{r.ng>0&&tag(`×${r.ng}`,"#FFEBEE","#C62828","ng")}{tg&&tg.el&&<span style={{display:"inline-flex",gap:4,marginLeft:5}}>{tg.el}</span>}</span>
+        {num({v:`${r.d}/${r.n}`,s:r.done?"done":r.any?"mid":"none"})}<IcChev c="#8895A0"/></button>);};
+    const addRow=(k,x,f)=>(<button key={k} data-tadd={k} onClick={f} style={{...bs,minHeight:39,padding:"3px 12px 3px 52px",background:"#fff",color:"#1565C0",fontSize:13.5,fontWeight:700}}>{x}</button>);
+    const brRow=(b,o)=>{const grid=b.id==="tsugite"&&!!b.grp&&gridFit(b.steps),fold=!!(b.t==="pts"||b.t==="deki"||(b.grp&&!grid)),op=fold&&!!treeSt.open[b.id];const blank=b.many.some(x=>x.free)?freeBlank(pubManyPt):b.many.length&&pubManyPt?blanksOf(pubManyPt,b.many,null).blank.length:0;
+      const go=()=>{if(fold)flipTree(b.id);else if(b.t){const r=albR.find(x=>!x[b.t].length);openAlb(r?r.name:"");}else if(grid)openGrid();else openBr(b.id);};
+      const rows=(o.rows||[]).filter(r=>!treeSt.todo||!r.done);
+      return(<Fragment key={b.id}><button data-br={b.id} {...(b.grp?{"data-grp":b.grp.n}:{})} {...(fold?{"aria-expanded":op}:{})} onClick={go} style={{...bs,minHeight:40,padding:"3px 12px 3px 38px",background:"#fff"}}>
+        <span style={{flex:1,minWidth:0,fontSize:14.5,fontWeight:700,lineHeight:1.35}}>{b.n}{b.tag&&tag(b.tag,"#E8F5E9","#1E6B2B","")}{blank>0&&tag(`空欄${blank}`,"#FFF3E0","#BF360C","blank")}</span>{num(o)}<IcChev c="#8895A0" o={op}/></button>
+        {op&&<>{rows.map(r=>recRow(b,r))}
+          {b.t==="pts"&&(o.rows.length?addRow("pts","＋ 測点を足す",()=>setPoints(p=>[...p,newPoint(p,{name:nextPointName(p)})])):addRow("bulk","＋ 測点を一括作成",()=>setScreen("bulk")))}
+          {b.t==="deki"&&o.rows.length>0&&addRow("pdf","📄 検査記録表・出来形写真のPDF",()=>askOut({k:"deki"}))}
+          {b.id==="tsugite"&&b.many.length>0&&addRow("K形","K形など（1枚ずつ）",()=>openBr(b.id))}
+          {b.grp&&addRow(b.grp.n,`＋ ${pubNextName(points,b.grp)} を足す`,()=>pubAdd(b.grp,b.id))}
+          {b.id==="hyokan"&&vInfo&&vInfo.recs.length>0&&addRow("valve",`📄 弁函の検査記録表 ${vInfo.done}/${vInfo.recs.length}か所`,()=>askOut({k:"valve"}))}</>}</Fragment>);};
+    const cats=treeCats.map(c=>{const l=c.br.map(b=>({b,o:info(b)}));return{c,l,w:l.filter(x=>x.o.w).length,some:l.some(x=>x.o.s==="some")};}).filter(x=>!treeSt.todo||x.w>0);
+    const seg=(on)=>({flex:1,minHeight:38,border:"none",borderRadius:8,fontSize:13.5,fontWeight:700,color:"#1F2933",background:on?"#fff":"transparent",cursor:"pointer",fontFamily:"inherit",boxShadow:on?"0 1px 2px rgba(0,0,0,.12)":"none"});
+    const fb=freeBlank(pubManyPt),fn=freePhotos(pubManyPt).length;
+    return(<div data-tree="1">
+      <div style={{display:"flex",gap:8,marginBottom:8}}>
+        <button data-now={now?now.t:""} disabled={!now} onClick={()=>nowGo(now)} style={{flex:1,minWidth:0,display:"flex",alignItems:"center",gap:10,minHeight:52,padding:"6px 12px",border:"none",borderRadius:12,background:now?"#1565C0":"#E8F5E9",color:now?"#fff":"#1E6B2B",textAlign:"left",cursor:now?"pointer":"default",fontFamily:"inherit"}}>
+          <span style={{flex:1,minWidth:0}}><span style={{display:"block",fontSize:11.5,fontWeight:500}}>{now?now.h:"測点と箇所"}</span><span style={{display:"block",fontSize:15,fontWeight:800,lineHeight:1.3}}>{now?now.t:"全部そろいました"}</span></span>{now&&<IcCam c="#fff" s={24}/>}</button>
+        {pubManyG&&<button data-free="tree" onClick={()=>openFree()} style={{flexShrink:0,width:68,padding:"4px 2px",border:"1.5px solid #1565C0",borderRadius:12,background:"#E3F2FD",color:"#0D47A1",fontSize:12.5,fontWeight:700,lineHeight:1.35,cursor:"pointer",fontFamily:"inherit"}}>✏️{fn>0?` ${fn}`:""}<span style={{display:"block"}}>自由記入</span>{fb>0&&<span data-free-blank="1" style={{display:"block",fontSize:11,color:"#BF360C"}}>内容まだ{fb}</span>}</button>}</div>
+      {nows.length>1&&<div style={{display:"flex",flexDirection:"column",gap:6,marginBottom:8}}>{nows.slice(1).map(n=>(<button key={n.t} data-now2={n.t} onClick={()=>nowGo(n)} style={{display:"flex",alignItems:"center",gap:8,width:"100%",boxSizing:"border-box",minHeight:38,padding:"3px 12px",border:"1.5px solid #90CAF9",borderRadius:10,background:"#F3F8FF",color:"#0D47A1",fontSize:14,fontWeight:700,textAlign:"left",cursor:"pointer",fontFamily:"inherit"}}><span style={{flex:1,minWidth:0,lineHeight:1.3}}>{n.t}</span><IcCam c="#1565C0" s={20}/></button>))}</div>}
+      <div style={{display:"flex",gap:3,background:"#EEF2F5",borderRadius:10,padding:3,marginBottom:8}}>
+        <button data-tall="1" aria-pressed={!treeSt.todo} onClick={()=>putTree({...treeSt,todo:false})} style={seg(!treeSt.todo)}>全部</button>
+        <button data-ttodo="1" aria-pressed={treeSt.todo} onClick={()=>putTree({...treeSt,todo:true})} style={seg(treeSt.todo)}>まだの物だけ</button></div>
+      <div style={{border:"1px solid #D9E0E6",borderRadius:12,overflow:"hidden",background:"#fff",marginBottom:12}}>
+        {cats.map(({c,l,w,some})=>{const op=!!treeSt.open[c.id];return(<Fragment key={c.id}>
+          <button data-tcat={c.id} aria-expanded={op} onClick={()=>flipTree(c.id)} style={{...bs,minHeight:43,padding:"3px 12px",background:c.bg,borderBottom:"1px solid #D9E0E6"}}>
+            <IcChev c={c.ink} o={op} s={17}/><IcDir c={c.ink} s={21}/><span style={{flex:1,minWidth:0,fontSize:16,fontWeight:800,color:c.ink}}>{c.n}</span>
+            <span data-tw={w} style={{flexShrink:0,fontSize:12.5,fontWeight:700,color:w?"#4A5661":"#1E6B2B"}}>{w?`あと${w}種類`:some?"ひと通り済":"済"}</span></button>
+          {op&&l.filter(x=>!treeSt.todo||x.o.w).map(x=>brRow(x.b,x.o))}</Fragment>);})}
+        {!cats.length&&<div data-tnone="1" style={{padding:"22px 14px",textAlign:"center",fontSize:14,fontWeight:700,color:"#1E6B2B"}}>まだの物はありません</div>}</div>
+    </div>);})();
   const syncBadge=unsynced>0?{t:`⚠ 写真未送信${unsynced}枚`,c:"#C62828",bg:"#FFEBEE"}:syncStatus==="synced"?{t:"☁ 同期済",c:"#2E7D32",bg:"#E8F5E9"}:syncStatus==="syncing"?{t:"☁ 同期中…",c:"#E65100",bg:"#FFF3E0"}:{t:"⚠ オフライン",c:"#C62828",bg:"#FFEBEE"};
   return(<div style={{...S.w,zoom:fontScale}} onClickCapture={()=>{listY.current=window.scrollY||0;}}>
     <div style={S.top}><button style={S.bk} onClick={()=>setScreen(isKukaku?"setup":"design")}>{isKukaku?"← 工事情報":"← 設計値"}</button>
@@ -4546,22 +4793,18 @@ export default function App(){
     {sameNames.length>0&&<div data-same-name="1" style={{...S.c,background:"#FFF3E0",border:"1px solid #FFB74D",fontSize:13,fontWeight:700,color:"#BF360C",lineHeight:1.5}}>⚠ 同じ名前が2つあります：{sameNames.join("・")}<div style={{fontSize:12,fontWeight:500,color:"#555"}}>中身は別々に残っています。開いて、名前を直してください</div></div>}
     {oldDev&&oldDev.pid===currentProjId&&<div data-olddev="1" onClick={()=>setOldDev(null)} style={{...S.c,background:"#FFF3E0",border:"1px solid #FFB74D",fontSize:13,fontWeight:700,color:"#BF360C",lineHeight:1.5,cursor:"pointer"}}>⚠ {oldDev.t} が、前の版のアプリのまま保存しています<div style={{fontSize:12,fontWeight:500,color:"#555"}}>その端末で「🔄 最新版に更新」を押してください（もう更新してあれば大丈夫です）。前の版のままだと、箇所が二重になることがあります（タップで閉じる）</div></div>}
     {dupes.length>0&&<div data-dup="1" style={{...S.c,background:"#FFF3E0",border:"1px solid #FFB74D",fontSize:13,fontWeight:700,color:"#BF360C",lineHeight:1.5}}>⚠ 同じ箇所が2つに分かれています：{dupes.map(([a,b])=>`「${a}」と「${b}」`).join("、")}<div style={{fontSize:12,fontWeight:500,color:"#555"}}>前の版のままの端末で保存すると起きます（全部の端末を最新版にしてください）。数が二重になるので、いらない方を開いて、一番下の「一覧から外す」を押してください</div></div>}
-    <div style={{display:"flex",gap:6,fontSize:12,color:"#888",padding:"0 4px",marginBottom:10,flexWrap:"wrap"}}>
-      {isKukaku?(<><span>{header.workKind}</span><span>{kkCfg.label}ごとに{mergedSteps.length}項目</span></>):(<><span>{PL[pipeType]}</span><span>φ{dia}</span><span>{road.label}</span><span>{steps.length}工程</span></>)}</div>
-    {pubManyG&&freeBar({kind:"list",n:freePhotos(pubManyPt).length,blank:freeBlank(pubManyPt),mark:"▶",onClick:()=>openFree()})}
-    {(isPub?mainPts:points).length===0?(<>{isPub&&pubGs.length>0?<div style={{display:"flex",flexDirection:"column",gap:8}}>{pubCard}<button style={{...S.exp,background:"#FFF3E0",color:"#E65100",border:"1px solid #FFCC80"}} onClick={()=>setScreen("album")}>📷 着手前及び完成（写真台帳）</button></div>:null}<div style={{textAlign:"center",padding:"40px 16px",color:"#888"}}>
+    {treeOn?treeBox:<div style={{display:"flex",gap:6,fontSize:12,color:"#888",padding:"0 4px",marginBottom:10,flexWrap:"wrap"}}>
+      {isKukaku?(<><span>{header.workKind}</span><span>{kkCfg.label}ごとに{mergedSteps.length}項目</span></>):(<><span>{PL[pipeType]}</span><span>φ{dia}</span><span>{road.label}</span><span>{steps.length}工程</span></>)}</div>}
+    {!treeOn&&pubManyG&&freeBar({kind:"list",n:freePhotos(pubManyPt).length,blank:freeBlank(pubManyPt),mark:"▶",onClick:()=>openFree()})}
+    {(isPub?mainPts:points).length===0?(<>{isPub&&pubGs.length>0&&!treeOn?<div style={{display:"flex",flexDirection:"column",gap:8}}>{pubCard}<button style={{...S.exp,background:"#FFF3E0",color:"#E65100",border:"1px solid #FFCC80"}} onClick={()=>setScreen("album")}>📷 着手前及び完成（写真台帳）</button></div>:null}<div style={{textAlign:"center",padding:"40px 16px",color:"#888"}}>
       <div style={{fontSize:40,marginBottom:8}}>📐</div>
       {isKukaku?<button style={{...S.pri,marginTop:16}} onClick={()=>setPoints([newPoint([],{name:kkNextName([],kkCfg.label)})])}>{kkNextName([],kkCfg.label)} を作る</button>:<button style={{...S.pri,marginTop:16}} onClick={()=>setScreen("bulk")}>測点を一括作成</button>}</div></>):(
-    <>{alb&&<button data-alb-open="1" onClick={()=>setScreen("album")} style={{display:"flex",alignItems:"center",gap:8,width:"100%",boxSizing:"border-box",padding:"10px 12px",marginBottom:10,borderRadius:12,border:"1.5px solid #FFB74D",background:"#FFF8E1",color:"#BF360C",fontSize:15,fontWeight:700,cursor:"pointer",textAlign:"left",fontFamily:"inherit"}}>
+    <>{alb&&!treeOn&&<button data-alb-open="1" onClick={()=>setScreen("album")} style={{display:"flex",alignItems:"center",gap:8,width:"100%",boxSizing:"border-box",padding:"10px 12px",marginBottom:10,borderRadius:12,border:"1.5px solid #FFB74D",background:"#FFF8E1",color:"#BF360C",fontSize:15,fontWeight:700,cursor:"pointer",textAlign:"left",fontFamily:"inherit"}}>
       <span style={{flex:1,minWidth:0,lineHeight:1.4}}>📷 着手前・竣工（測点ごと）<span style={{display:"block",fontSize:12,fontWeight:600,color:"#8D6E00"}}>着手前 {alb.pre}/{alb.n}　完成 {alb.comp}/{alb.n}{alb.pre>0&&alb.pre<alb.n?`　まだ：着手前 ${fewNames(albMiss("pre"),4)}`:alb.comp>0&&alb.comp<alb.n?`　まだ：完成 ${fewNames(albMiss("comp"),4)}`:""}</span></span>
       <span style={{fontSize:12,flexShrink:0}}>▶</span></button>}
     {points.map((pt,idx)=>{
-      if(pt&&pt.grp)return null;   // v2.4.0 測点のほかの写真は、下の別の枠に出す
-      let total=0,ok=0,ng=0;
-      steps.forEach(step=>{step.inputs.forEach(f=>{total++;const d=dv(f,step.id,pt.measured||{});const key=`${step.id}_${f}`;const mv=pt.measured[key];
-        if(d!==null&&mv&&mv!==""){const j=judge(Number(mv)-Number(d),f);if(j==="○")ok++;if(j==="×")ng++;}});
-        if(step.tKey){total++;const tM=calcT(step,pt.measured);const tD=design[step.tKey]?Number(design[step.tKey]):null;if(tM!==null&&tD!==null){const j=judge(tM-tD,step.tKey);if(j==="○")ok++;if(j==="×")ng++;}}
-        step.extra.forEach(ex=>{total++;const av=autoExtra(ex,step,steps,pt.measured);if(av!==null){const j=judge(av-ex.design,ex.key,ex);if(j==="○")ok++;if(j==="×")ng++;}});});
+      if(treeOn||(pt&&pt.grp))return null;   // v2.4.0 測点のほかの写真は、下の別の枠に出す
+      const{ok,ng}=judgeOf(pt);
       const fl=ok+ng;const pc=totalPhotos(pt);const kkDone=isKukaku?mergedSteps.filter(st=>(((pt.photos||{})[st.id])||[]).length>0).length:0;const kkIn=isKukaku?mergedSteps.reduce((a,st)=>a+((((pt.photos||{})[st.id])||[]).length),0):0;const kkFr=isKukaku?freePhotos(pt).length:0;const tg=ptTags(pt);
       return(<div key={idx} style={{...S.pc,borderLeft:isKukaku?(kkDone===0?"3px solid #ddd":kkDone>=mergedSteps.length?"3px solid #2E7D32":"3px solid #FFB300"):fl===0?"3px solid #ddd":ng>0?"3px solid #C62828":tg.b||tg.d?"3px solid #FFB300":"3px solid #2E7D32"}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
@@ -4570,8 +4813,9 @@ export default function App(){
             {isKukaku?(<>{kkIn>0&&<span style={{fontSize:12,color:"#1565C0"}}>📷{kkIn}</span>}<span style={{fontSize:12,fontWeight:700,color:mergedSteps.length>0&&kkDone>=mergedSteps.length?"#2E7D32":"#E65100"}}>{kkDone}/{mergedSteps.length}</span>{kkFr>0&&<span title="自由記入" style={{fontSize:12,fontWeight:700,whiteSpace:"nowrap",color:freeBlank(pt)?"#E65100":"#1565C0"}}>✏️{kkFr}{freeBlank(pt)?"⚠":""}</span>}{pc-kkIn-kkFr>0&&<span style={{fontSize:11,color:"#8D6E00"}}>リスト外{pc-kkIn-kkFr}枚</span>}</>):(pc>0&&<span style={{fontSize:12,color:"#1565C0",whiteSpace:"nowrap"}}>📷{pc}</span>)}{tg.el}</div>
           <button style={{...S.sm,fontSize:14,fontWeight:700,flexShrink:0,whiteSpace:"nowrap"}} onClick={()=>editPoint(idx)}>入力→</button></div></div>);})}
     <div style={{display:"flex",flexDirection:"column",gap:8,marginTop:12}}>
-      <button style={{...S.pri,background:"#fff",color:"#1565C0",border:"2px solid #1565C0"}} onClick={()=>setPoints(p=>[...p,newPoint(p,{name:isKukaku?kkNextName(p,kkCfg.label):nextPointName(p)})])}>{isKukaku?`+ ${kkCfg.label}追加`:"+ 測点追加"}</button>
-      {pubCard}
+      {treeOn?<div data-docs="1" style={{display:"flex",alignItems:"baseline",gap:8,flexWrap:"wrap",padding:"0 4px"}}><span style={{fontSize:15,fontWeight:800,color:"#333"}}>書類・設定</span><span style={{fontSize:12,color:"#888"}}>{PL[pipeType]} φ{dia}　{road.label}　{steps.length}工程</span></div>
+        :<button style={{...S.pri,background:"#fff",color:"#1565C0",border:"2px solid #1565C0"}} onClick={()=>setPoints(p=>[...p,newPoint(p,{name:isKukaku?kkNextName(p,kkCfg.label):nextPointName(p)})])}>{isKukaku?`+ ${kkCfg.label}追加`:"+ 測点追加"}</button>}
+      {treeOn?pubExtra:pubCard}
       {isPub&&(planL.length?<button data-plan-open="1" onClick={()=>setScreen("plan")} style={{...S.exp,display:"flex",alignItems:"center",gap:8,textAlign:"left",background:"#F3F8FF",color:"#0D47A1",border:"1px solid #90CAF9"}}><span style={{flex:1,minWidth:0,lineHeight:1.4}}>📋 施工計画書の写真管理<span style={{display:"block",fontSize:12,fontWeight:600,color:planSum.n>0&&planSum.ok===planSum.n?"#2E7D32":"#555"}}>計画の数にそろった {planSum.ok}/{planSum.n}</span></span><span style={{fontSize:12}}>▶</span></button>
         :<button data-plan-open="0" onClick={()=>setScreen("plan")} style={{...S.exp,background:"#fff",color:"#0D47A1",border:"1px dashed #1565C0"}}>＋ 施工計画書の「写真管理」の表に合わせる</button>)}
       {(()=>{
@@ -4617,6 +4861,7 @@ export default function App(){
         setToast("CSV出力完了");setTimeout(()=>setToast(""),3000);
       }}>CSV出力</button></>}
     </div></>)}
+    {isPub&&(hasAnchors||pubGs.length>0)&&<button data-ui={treeOn?"tree":"old"} onClick={()=>setListUi(treeOn)} style={{...S.sm,display:"block",margin:"16px auto 4px",fontSize:12.5,color:"#777",textDecoration:"underline"}}>{treeOn?"前の一覧の形で見る":"撮影ツリーの形で見る"}</button>}
     {toast&&<div style={S.to}>{toast}</div>}
     {showProjList&&(<div onClick={()=>setShowProjList(false)} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:9999,display:"flex",alignItems:"flex-start",justifyContent:"center",padding:20,paddingTop:60}}>
       <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:12,padding:20,maxWidth:480,width:"100%",maxHeight:"80vh",overflowY:"auto"}}>
