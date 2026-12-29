@@ -95,8 +95,18 @@ const KK_UNITS=["N·m","MPa","㎥","㎡","m3","m2","cm","mm","㎝","㎜","kg","�
 //   「｛切管② m 任意｝」＝空でもよい欄（「まだ空」と言わない）、「〔…〕」＝目安（画面にだけ出る。〔△…〕は必要な時だけの項目）、「〈HPPE〉」「〈DCIP〉」＝その管種の工事だけ
 const KK_FREE=/^(…|・・・|\.\.\.)$/;
 function limOf(t){const x=String(t||"");let m=x.match(/^(-?\d+(?:\.\d+)?)以上$/);if(m)return{min:Number(m[1])};m=x.match(/^(-?\d+(?:\.\d+)?)以下$/);if(m)return{max:Number(m[1])};m=x.match(/^±(\d+(?:\.\d+)?)$/);if(m)return{min:-Number(m[1]),max:Number(m[1])};if(x==="最小切管長")return{fn:"kiri"};return null;}
+// v2.8.1：リストの行はそのままで、出す名前だけを替える項目（行を書き替えると、撮った写真が別の項目の物になるため）
+const ITEM_SHOW={
+  "その他｜切管｜切口の加工状況（直角・面取り）":{t:"加工状況（切口の直角・面取り）"},
+  "その他｜切管｜切断面の補修状況":{t:"端面補修塗料の塗布状況",h:"切った面を面取りしてから塗る。乾くまで約10分（寒い時は約30分）。固まってから接合"},
+};
+// v2.8.2：前からの工事のリストに入っている標準の行を、今の標準の行として読む（リストは書き替えない。自分で直した行は、書いたまま）
+const ITEM_UP={
+  "その他｜創意工夫・社会性｜実施状況｛内容 文字｝〔△書類を出す時〕":
+    "その他｜創意工夫・社会性｜実施状況｛評価内容:施工/品質/安全衛生/その他/地域への貢献｝｛内容 文字｝〔△やった時に撮る。評価内容は、市に出す様式「創意工夫・社会性等に関する実施状況」と同じ分け方（創意工夫・社会性それぞれ7項目まで）〕",
+};
 function parseItem(raw){
-  const s=String(raw==null?"":raw).trim();const spec=[];let hint="",only="";
+  const r0=String(raw==null?"":raw).trim(),s=ITEM_UP[r0]||r0;const spec=[];let hint="",only="";
   const add=(f)=>{if(f.k&&!spec.some(x=>x.k===f.k))spec.push(f);};
   const s0=s.replace(/〔([^〕]*)〕/g,(m,x)=>{hint=x.trim();return"";}).replace(/〈([^〉]*)〉/g,(m,x)=>{only=x.trim();return"";});
   const opt=hint.startsWith("△");if(opt)hint=hint.slice(1).trim();
@@ -115,8 +125,8 @@ function parseItem(raw){
     add(u?{k:t.slice(0,-u.length),t:"num",u}:{k:t,t:"num",u:""});
     return"";}).trim();
   const segs=base.split(/[｜|]/).map(x=>x.trim());
-  const title=segs[segs.length-1]||base;
-  return{raw:s,name:base,cat:segs.length>=2?segs[0]:"",kind:segs.length>=3?segs.slice(1,-1).join("・"):"",title,spec:spec.length?spec:null,...(hint?{hint}:{}),...(opt?{opt:true}:{}),...(only?{only}:{})};
+  const show=ITEM_SHOW[base];const title=show?show.t:segs[segs.length-1]||base;if(show&&!hint)hint=show.h||"";
+  return{raw:r0,name:base,cat:segs.length>=2?segs[0]:"",kind:segs.length>=3?segs.slice(1,-1).join("・"):"",title,spec:spec.length?spec:null,...(hint?{hint}:{}),...(opt?{opt:true}:{}),...(only?{only}:{})};
 }
 // 設定の行（#で始まる）の読み方。設定の行でなければ null
 function kkLine(raw){
@@ -320,7 +330,7 @@ const PUB_SET={
   "その他｜防護コンクリート｜検測（幅・長さ・厚さ）｛場所 文字｝｛幅 mm｝｛長さ mm｝｛厚さ mm｝〔△打つ時だけ。型枠の時と、打った後〕",
   "その他｜現場の環境｜作業環境・環境対策｛内容 文字｝",
   "その他｜図面との不一致｜現地の状況｛場所 文字｝｛内容 文字｝〔△図面と現地が違った時〕",
-  "その他｜創意工夫・社会性｜実施状況｛内容 文字｝〔△書類を出す時〕",
+  "その他｜創意工夫・社会性｜実施状況｛評価内容:施工/品質/安全衛生/その他/地域への貢献｝｛内容 文字｝〔△やった時に撮る。評価内容は、市に出す様式「創意工夫・社会性等に関する実施状況」と同じ分け方（創意工夫・社会性それぞれ7項目まで）〕",
   "その他｜事故・災害・補償｜状況｛内容 文字｝〔△起きた時だけ。前・直後・後〕",
 ],
 "継手":[
@@ -441,6 +451,7 @@ function valveRow(pt,vf,com){const m=(pt&&pt.measured)||{};const g=(f)=>{const v
   return{name:(pt&&pt.name)||"",kind:c("種類")||"弁",dia:dn?`φ${dn}`:"",place:c("場所"),date:(a===null&&h===null)?"":ph?kkPhotoDate(ph,vf.st,pt):(((pt&&pt.dates)||{})[vf.st.id]||(pt&&pt.date)||""),
     a,h,la:mx(vf.a,25),lh:mx(vf.h,5),ja:a===null?"":Math.abs(a)<=mx(vf.a,25)?"○":"×",jh:h===null?"":Math.abs(h)<=mx(vf.h,5)?"○":"×"};}
 // 種別の欄：仕切弁 φ75×6・φ100×1
+const valveNo=(r)=>{const m=String(r.name||"").match(/^(.+?)[（(]([^（）()]+)[）)]$/);return m&&m[2]===r.kind?m[1].trim():String(r.name||"");};
 function valveKinds(rows){const by=new Map();(rows||[]).forEach(r=>{const m=by.get(r.kind)||new Map();m.set(r.dia,(m.get(r.dia)||0)+1);by.set(r.kind,m);});
   return[...by].map(([k,m])=>`${k} ${[...m].sort((x,y)=>(Number(x[0].slice(1))||0)-(Number(y[0].slice(1))||0)).map(([d,n])=>`${d}×${n}`).join("・")}`).join("、");}
 // 弁の出来形だけ（埋めたあとの工事に足す時）：条件・検測・すり付け。設置・組立の写真（埋める前）は入れない
@@ -472,7 +483,8 @@ const TREE_BR=[
   {id:"ben",c:"b",n:"弁の設置",g:"弁",s:(x)=>!valveDeki(x)},
   {id:"kasetsu",c:"b",n:"仮設・施工中の全景",m:kindIs("仮設","施工中","図面との不一致")},
   {id:"tsugite",c:"c",n:"接合",g:"継手",m:kindIs("メカニカル継手")},
-  {id:"zairyo",c:"c",n:"使用材料・切管",m:kindIs("材料検査","使用材料","切管")},
+  {id:"kirikan",c:"c",n:"切管",m:kindIs("切管")},
+  {id:"zairyo",c:"c",n:"使用材料",m:kindIs("材料検査","使用材料")},
   {id:"suiatsu",c:"c",n:"水圧試験（本管）",g:"水圧試験"},
   {id:"ondo",c:"c",n:"舗装温度",m:kindIs("アスファルト合材")},
   {id:"shiken",c:"c",n:"ほかの試験",m:kindIs("試験")},
@@ -487,7 +499,8 @@ const TREE_BR=[
   {id:"kikai",c:"f",n:"使用機械",m:kindIs("使用機械")},
   {id:"zando",c:"f",n:"残土・廃棄物",m:kindIs("残土","廃棄物")},
   {id:"shikutsu",c:"f",n:"試掘・既設管・他埋設管",m:kindIs("試掘","既設管","他埋設管")},
-  {id:"hoka",c:"f",n:"現状・環境・創意工夫など",m:kindIs("着工前の現状","現場の環境","創意工夫・社会性","事故・災害・補償")},
+  {id:"kufu",c:"f",n:"創意工夫・社会性",m:kindIs("創意工夫・社会性")},
+  {id:"hoka",c:"f",n:"現状・環境・事故など",m:kindIs("着工前の現状","現場の環境","事故・災害・補償")},
 ];
 const TREE_CATOF={"切管":"c","材料検査":"c","品質・舗装温度":"c","異形管・連絡・マーカー":"b","仮設":"b","安全管理":"e"};   // 自分で足した項目の行き先（ここに無い区分は「その他」）
 // gs＝この工事で使う種類。返す枝：{id,c,n,t,tag,grp（箇所の種類）,steps（箇所の項目）,many（1枚ずつの項目）}。リストの項目は、必ずどれか1つの枝に入る
@@ -755,7 +768,7 @@ function planAt(r,ctx){
   if(/既設管.*(連絡|接続|切替)|連絡工/.test(z))return many(/既設管連絡/);
   if(/異形管/.test(z))return many(/｜異形管｜/);
   if(/(継手|接合|融着)/.test(z))return grp("継手");
-  if(/(管切断|切断面|切口)/.test(z))return many(/^その他｜切管｜/);
+  if(/(管切断|切断面|切口|端面(補修|塗)|補修塗料)/.test(z)||(/切管/.test(z)&&/(加工|直角|面取|塗)/.test(z)))return many(/^その他｜切管｜/);
   if(/温度/.test(z)&&!/(路盤|舗装工)/.test(a))return many(/温度測定（到着/);
   if(/残土|(発生土|土砂).*(搬出|処分|運搬)/.test(z))return many(/｜残土｜運搬/);
   if(/(廃棄物|産廃|as塊|アスファルト塊|アスファルト殻)/.test(z))return many(/｜廃棄物｜運搬/);
@@ -828,7 +841,7 @@ function getOD(p,d){return(p==="DCIP"?OD_DCIP:p==="HPPE"?OD_HPPE:{})[d]||0;}
 function getDias(p){return p==="DCIP"?DIAS_DCIP:p==="HPPE"?DIAS_HPPE:[];}
 function calcH0(p,D,d){const od=getOD(p,d);return p==="HPPE"?D+od+100:D+od;}
 const FM={H:{label:"深さ",minus:30,plus:30},B:{label:"幅",minus:50,plus:null},Ba:{label:"舗装幅",minus:25,plus:null},D:{label:"埋設深",minus:30,plus:30},D2:{label:"埋設深②",minus:30,plus:30},ta:{label:"舗装厚",minus:7,plus:null},t0:{label:"基礎砂",minus:30,plus:30},t1:{label:"保護砂",minus:30,plus:30},t2:{label:"発生土",minus:30,plus:30},t3:{label:"発生土",minus:30,plus:30},t4:{label:"発生土",minus:30,plus:30},t5:{label:"路盤",minus:30,plus:30},t6:{label:"路盤",minus:30,plus:30},t7:{label:"路盤",minus:30,plus:30},A:{label:"弁芯距離",minus:null,plus:25},Hs:{label:"シート",minus:30,plus:30},Dm:{label:"マーカー",minus:30,plus:30}};
-const APP_VERSION="2.8.0";
+const APP_VERSION="2.8.2";
 const PL={DCIP:"DCIP(GX)",HPPE:"HPPE",SHIKIRI:"仕切弁筐"};
 // キーワード判定（URLの ?ky=shinano でも解除。一度解除した端末は記憶）
 function kwOk(v){const t=String(v||"").trim();return t.toLowerCase()==="shinano"||t==="信濃";}
@@ -1370,7 +1383,7 @@ td,th{border:0.5px solid #333;padding:3px 5px;font-size:12px;vertical-align:midd
       out+=`<table class="dt vt" style="--rh:${rh(part.length,i)}mm${i?";margin-top:3mm":""}"><tr><th rowspan="2" style="width:8%">記号</th><th rowspan="2" style="width:12%">種類・口径</th><th rowspan="2" style="width:20%">場所</th><th rowspan="2" style="width:11%">日付</th>`;
       out+=`<th colspan="2" class="sep2">弁芯と弁函芯の差 A<small>設計 0　${la}mm以内</small></th><th colspan="2" class="sep2">設置高さ H<small>設計 GL±0　±${lh}mm以内</small></th><th rowspan="2" class="sep2" style="width:17%">担当者確認</th></tr>`;
       out+=`<tr><th class="sub sep2" style="width:9%">検測 mm</th><th class="sub" style="width:7%">自社<br/>検証</th><th class="sub sep2" style="width:9%">検測 mm</th><th class="sub" style="width:7%">自社<br/>検証</th></tr>`;
-      part.forEach(r=>{out+=`<tr data-v="${htmlEsc(r.name)}"><td class="nm">${htmlEsc(r.name)}</td><td class="ph"${r.kind.length>6?' style="font-size:10px"':""}>${htmlEsc(r.kind)}${r.kind.length>6?" ":"<br/>"}${htmlEsc(r.dia)}</td><td class="pl"${r.place.length>22?` style="font-size:${r.place.length>28?9:10}px"`:""}>${htmlEsc(r.place)}</td><td class="dt1">${htmlEsc(r.date)}</td><td class="sep2">${r.a===null?"":r.a}</td>${jd(r.ja)}<td class="sep2">${sg(r.h)}</td>${jd(r.jh)}<td class="sep2"></td></tr>`;});
+      part.forEach(r=>{out+=`<tr data-v="${htmlEsc(r.name)}"><td class="nm">${htmlEsc(valveNo(r))}</td><td class="ph"${r.kind.length>6?' style="font-size:10px"':""}>${htmlEsc(r.kind)}${r.kind.length>6?" ":"<br/>"}${htmlEsc(r.dia)}</td><td class="pl"${r.place.length>22?` style="font-size:${r.place.length>28?9:10}px"`:""}>${htmlEsc(r.place)}</td><td class="dt1">${htmlEsc(r.date)}</td><td class="sep2">${r.a===null?"":r.a}</td>${jd(r.ja)}<td class="sep2">${sg(r.h)}</td>${jd(r.jh)}<td class="sep2"></td></tr>`;});
       out+=`</table><div class="ftr" style="margin-top:auto"><span>有限会社信濃住宅設備</span><span>${i+1} / ${pg.length}</span></div></div>`;});
     return out;};
   const coverPages=(mode==="status"||recOne)?0:Math.ceil(points.length/2);
@@ -4672,7 +4685,7 @@ export default function App(){
     {PUB_HEADS.map((t,no)=>{if(!no)return null;const secs=pubSecs(no);if(!secs.length&&![1,2,6].includes(no))return null;const n=secCount(secs);const b={...S.camBtn,padding:"7px 10px",fontSize:13,background:"#fff"};const off={...b,color:"#B0BEC5",borderColor:"#CFD8DC",cursor:"default"};
       const albW=no===1&&alb&&alb.n&&albumPhotos.length?[["着手前","pre"],["完成","comp"]].filter(([,k])=>alb[k]<alb.n).map(([l,k])=>alb[k]?`${l} ${fewNames(albMiss(k),4)}`:`${l}（全部）`).join("／"):"";
       const albN=no===1&&alb?alb.photos.filter(albDiff).length:0;
-      const wait=no===1?(albW?[albW]:[]):[...new Set(secs.flatMap(x=>x.many?x.steps.filter(st=>!st.opt&&!x.points.some(p=>(((p.photos||{})[st.id])||[]).length>0)).map(st=>st.kind==="切管"&&no!==6?"切管の切口":(st.kind||st.cat)):(x.points.length?[]:[x.g.unit||x.g.n])))];
+      const wait=no===1?(albW?[albW]:[]):[...new Set(secs.flatMap(x=>x.many?x.steps.filter(st=>!st.opt&&!x.points.some(p=>(((p.photos||{})[st.id])||[]).length>0)).map(st=>st.kind==="切管"&&no!==6?"切管の加工":(st.kind||st.cat)):(x.points.length?[]:[x.g.unit||x.g.n])))];
       const bt=(no===1)?<button data-pdf="1" style={albumPhotos.length?b:off} disabled={!albumPhotos.length} onClick={()=>generateAlbumPDF({header,albumPhotos:alb?alb.photos:albumPhotos,albumPositions:alb?alb.positions:albumPositions})}>写真台帳 {albumPhotos.length}枚</button>
         :(no===2)?<><button style={b} onClick={()=>askOut({k:"status"})}>施工状況写真（{mainPts.length}測点）</button>{n>0&&<button style={b} onClick={()=>askOut({k:"book",no:2,title:"配水管布設工（横断部）"})}>横断部 {n}枚</button>}</>
         :(no===6)?<><button style={b} onClick={()=>askOut({k:"deki"})}>検査記録表・出来形写真</button>{vInfo&&vInfo.recs.length>0&&<button data-pdf="valve" style={b} onClick={()=>askOut({k:"valve"})}>弁函の検査記録表 {vInfo.done}/{vInfo.recs.length}か所</button>}{n>0&&<button style={b} onClick={()=>askOut({k:"book",no:6,title:"出来形管理（切管検尺）"})}>切管 {n}枚</button>}</>
